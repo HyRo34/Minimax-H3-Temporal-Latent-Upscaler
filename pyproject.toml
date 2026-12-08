@@ -1,0 +1,12 @@
+[project]
+name = "minimax-h3-temporal-upscaler"
+description = "Standalone MiniMax H3 adaptive 1x/2x/3x/4x latent temporal upscaler (de-smear / de-rope) and spatial upscaling nodes for ComfyUI."
+version = "1.0.0"
+requires-python = ">=3.10"
+dependencies = ["safetensors"]
+
+[project.urls]
+Repository = "https://github.com/HyRo34/Minimax-H3-Temporal-Latent-Upscaler"
+
+[tool.comfy]
+DisplayName = "MiniMax H3 Temporal Upscaler"

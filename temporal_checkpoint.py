@@ -1,4 +1,6 @@
 """Run the H3 temporal/spatial 3D latent resizer on ComfyUI core's optimized channels-last slabbed kernel path."""
+from collections import OrderedDict
+import math
 import os
 from pathlib import Path
 
@@ -13,6 +15,7 @@ import comfy.storage
 import comfy.utils
 from comfy.ldm.minimax.latent_upscaler import (
     MiniMaxH3LatentUpscaler,
+    ResBlockEmb3D,
     clip_stats,
     conv3d_cl,
     norm_silu,
@@ -21,7 +24,42 @@ from comfy.ldm.minimax.latent_upscaler import (
 from comfy.ldm.minimax.vae import LATENTS_MEAN, LATENTS_STD
 
 
-_RESIZER_CACHE = {}
+_RESIZER_CACHE = OrderedDict()
+_MAX_CACHED_RESIZERS = 2
+
+
+def _compute_in_phase_features(t_in, device, dtype):
+    idx = torch.arange(t_in, device=device)
+    mod5 = idx % 5
+    oh = F.one_hot(mod5, 5).float()
+    is_single = (mod5 == 0).float()[:, None]
+    ang = (2.0 * math.pi / 5.0) * mod5.float()[:, None]
+    return torch.cat((oh, is_single, torch.sin(ang), torch.cos(ang)), dim=1).to(dtype)
+
+
+def _compute_out_phase_features(source_times, target_times, device, dtype):
+    src_t = torch.as_tensor(source_times, dtype=torch.float64, device=device)
+    dst_t = torch.as_tensor(target_times, dtype=torch.float64, device=device).clamp(src_t[0], src_t[-1])
+    hi = torch.searchsorted(src_t, dst_t, right=True).clamp(1, src_t.numel() - 1)
+    lo = hi - 1
+    span = (src_t[hi] - src_t[lo]).clamp_min(1e-6)
+    frac = ((dst_t - src_t[lo]) / span).float()[:, None]
+    span_norm = (span / 4.0).float()[:, None]
+
+    t_out = dst_t.numel()
+    out_idx = torch.arange(t_out, device=device)
+    out_oh = F.one_hot(out_idx % 5, 5).float()
+    lo_oh = F.one_hot(lo % 5, 5).float()
+
+    block_pos = torch.remainder(dst_t, 17.0).float()[:, None]
+    harmonics = []
+    for k in (1.0, 2.0, 4.0):
+        a = (2.0 * math.pi * k / 17.0) * block_pos
+        harmonics.extend((torch.sin(a), torch.cos(a)))
+    sub4 = torch.remainder(block_pos - 1.0, 4.0) / 4.0
+    sub4_ang = 2.0 * math.pi * sub4
+    feats = torch.cat((out_oh, lo_oh, frac, span_norm, *harmonics, sub4, torch.sin(sub4_ang), torch.cos(sub4_ang)), dim=1)
+    return feats.to(dtype)
 
 
 def _strip_prefix(sd):
@@ -77,7 +115,8 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
     """Core MiniMaxH3LatentUpscaler extended with the optional temporal scale embedding (`t_embed`)."""
 
     def __init__(self, in_channels=24, channels=512, in_blocks=12, out_blocks=12, temporal_kernel=5,
-                 has_temporal=True, dtype=None, device=None, operations=None):
+                 has_temporal=True, has_phase=False, native_4x=False, max_t_embed=2.0,
+                 dtype=None, device=None, operations=None):
         super().__init__(
             in_channels=in_channels,
             channels=channels,
@@ -89,6 +128,9 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
             operations=operations,
         )
         self.has_temporal = has_temporal
+        self.has_phase = has_phase
+        self.native_4x = bool(native_4x)
+        self.max_t_embed = float(max_t_embed)
         if has_temporal:
             self.t_embed = nn.Sequential(
                 operations.Linear(1, 64, dtype=dtype, device=device),
@@ -97,6 +139,56 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
             )
         else:
             self.t_embed = None
+        if has_phase:
+            self.in_phase_mlp = nn.Sequential(
+                operations.Linear(8, 64, dtype=dtype, device=device),
+                nn.SiLU(),
+                operations.Linear(64, 64, dtype=dtype, device=device),
+            )
+            self.out_phase_mlp = nn.Sequential(
+                operations.Linear(21, 128, dtype=dtype, device=device),
+                nn.SiLU(),
+                operations.Linear(128, 64, dtype=dtype, device=device),
+            )
+        else:
+            self.in_phase_mlp = None
+            self.out_phase_mlp = None
+
+    @staticmethod
+    def _run_resblock_per_token(block, x, emb):
+        emb_out = block.emb_layers(emb)
+        scale, shift = emb_out.transpose(0, 1).contiguous().view(1, -1, emb_out.shape[0], 1, 1).chunk(2, dim=1)
+        h = torch.empty_like(x)
+        stats = clip_stats(x, block.in_layers[0])
+        for t0, t1, a, b in slabs(x.shape[2], 1):
+            h[:, :, t0:t1] = conv3d_cl(block.in_layers[2], norm_silu(x[:, :, a:b], block.in_layers[0], stats))[:, :, t0 - a:t1 - a]
+
+        norm = block.out_norm
+        g = norm.num_groups
+        n, c, t, hh, ww = h.shape
+        out_stats = clip_stats(h, norm)
+        mean = out_stats[:, :, 0].float().view(n, g, 1, 1, 1, 1)
+        rstd = out_stats[:, :, 1].float().view(n, g, 1, 1, 1, 1)
+        weight, bias, offload_stream = comfy.ops.cast_bias_weight(norm, h, offloadable=True)
+        try:
+            w_v = weight.float().view(1, c, 1, 1, 1)
+            b_v = bias.float().view(1, c, 1, 1, 1)
+            for t0, t1, a, b in slabs(t, 1):
+                slab = h[:, :, a:b].float().view(n, g, c // g, b - a, hh, ww)
+                normed = ((slab - mean) * rstd).view(n, c, b - a, hh, ww) * w_v + b_v
+                mod = F.silu(normed * (1.0 + scale[:, :, a:b].float()) + shift[:, :, a:b].float()).to(h.dtype)
+                mod = mod.contiguous(memory_format=torch.channels_last_3d)
+                x[:, :, t0:t1] += conv3d_cl(block.out_layers[2], mod)[:, :, t0 - a:t1 - a]
+        finally:
+            comfy.ops.uncast_bias_weight(norm, weight, bias, offload_stream)
+        return x
+
+    def _run_blocks_with_emb(self, blocks, x, emb):
+        if emb.shape[0] == 1:
+            return self.run_blocks(blocks, x, emb)
+        for block in blocks:
+            x = self._run_resblock_per_token(block, x, emb) if isinstance(block, ResBlockEmb3D) else block(x)
+        return x
 
     def memory_required(self, shape, size):
         n, _, t_in, h_in, w_in = shape
@@ -107,7 +199,8 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
 
     def forward_temporal(self, x, target_hw=None, spatial_scale=1.0, ratio=1.0,
                          needs_temporal=False, source_times=None, target_times=None,
-                         uniform_first=False, uniform_times=None, target_source_times=None):
+                         uniform_first=False, uniform_times=None, target_source_times=None,
+                         t_embed_max=None):
         if target_hw is not None:
             eff_spatial_scale = (target_hw[0] / x.shape[3] + target_hw[1] / x.shape[4]) / 2.0
         else:
@@ -120,18 +213,27 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
 
         spatial = self.embed(torch.full((1, 1), eff_spatial_scale - 1.0, device=x.device, dtype=x.dtype))
         if self.t_embed is not None:
-            temporal = self.t_embed(torch.full((1, 1), float(ratio) - 1.0, device=x.device, dtype=x.dtype))
+            cap = self.max_t_embed if t_embed_max is None else float(t_embed_max)
+            embed_value = min(float(ratio) - 1.0, cap)
+            temporal = self.t_embed(torch.full((1, 1), embed_value, device=x.device, dtype=x.dtype))
             emb = spatial + temporal
         else:
             emb = spatial
 
+        if self.in_phase_mlp is not None and needs_temporal and source_times is not None and target_times is not None:
+            in_emb = emb + self.in_phase_mlp(_compute_in_phase_features(x.shape[2], x.device, x.dtype))
+            out_emb = emb + self.out_phase_mlp(_compute_out_phase_features(source_times, target_times, x.device, x.dtype))
+        else:
+            in_emb = emb
+            out_emb = emb
+
         x = self.conv_in(x).contiguous(memory_format=torch.channels_last_3d)
-        x = self.run_blocks(self.in_blocks, x, emb)
+        x = self._run_blocks_with_emb(self.in_blocks, x, in_emb)
         if needs_temporal:
             x = _resample_temporal(x, source_times, target_times)
         if target_hw is not None and tuple(x.shape[3:]) != target_hw:
             x = _resize_spatial(x, target_hw)
-        x = self.run_blocks(self.out_blocks, x, emb)
+        x = self._run_blocks_with_emb(self.out_blocks, x, out_emb)
 
         out = torch.empty((x.shape[0], self.conv_out.out_channels) + tuple(x.shape[2:]), device=x.device, dtype=x.dtype)
         stats = clip_stats(x, self.norm_out)
@@ -151,12 +253,21 @@ def load_resizer(checkpoint_path, device=None):
     cache_key = (path_str, mtime)
     cached = _RESIZER_CACHE.get(cache_key)
     if cached is not None:
+        _RESIZER_CACHE.move_to_end(cache_key)
         return cached
 
     sd = _strip_prefix(comfy.utils.load_torch_file(path_str, safe_load=True))
     fast_disk = comfy.storage.state_dict_fast_disk(sd)
     dtype = sd["conv_in.weight"].dtype
     has_temporal = "t_embed.0.weight" in sd
+    has_phase = "in_phase_mlp.0.weight" in sd and "out_phase_mlp.0.weight" in sd
+    meta = {}
+    if path_str.lower().endswith(".safetensors"):
+        from safetensors import safe_open
+        with safe_open(path_str, framework="pt", device="cpu") as sf:
+            meta = sf.metadata() or {}
+    native_4x = str(meta.get("native_4x", "")).strip().lower() in ("1", "true", "yes")
+    max_t_embed = float(meta.get("max_t_embed", "3.0" if native_4x else "2.0"))
     model = MiniMaxH3TemporalLatentUpscaler(
         in_channels=sd["conv_in.weight"].shape[1],
         channels=sd["conv_in.weight"].shape[0],
@@ -164,6 +275,9 @@ def load_resizer(checkpoint_path, device=None):
         out_blocks=len({k.split(".")[1] for k in sd if k.startswith("out_blocks.") and ".in_layers." in k}),
         temporal_kernel=sd["in_blocks.1.dwconv.weight"].shape[2],
         has_temporal=has_temporal,
+        has_phase=has_phase,
+        native_4x=native_4x,
+        max_t_embed=max_t_embed,
         dtype=dtype,
         operations=comfy.ops.disable_weight_init,
     )
@@ -179,16 +293,19 @@ def load_resizer(checkpoint_path, device=None):
     model.load_state_dict(sd, assign=patcher.is_dynamic(), strict=True)
     del sd
 
-    _RESIZER_CACHE.clear()
     result = (patcher, None, dtype)
     _RESIZER_CACHE[cache_key] = result
+    while len(_RESIZER_CACHE) > _MAX_CACHED_RESIZERS:
+        _RESIZER_CACHE.popitem(last=False)
     return result
 
 
 @torch.no_grad()
-def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion,
+def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=None,
                  target_source_times=None, uniform_first=False,
-                 spatial_scale=1.0, target_hw=None, loaded=None):
+                 spatial_scale=1.0, target_hw=None, loaded=None, t_embed_max=None):
+    if motion is None:
+        from . import timeline as motion
     if loaded is None:
         patcher, _, dtype = load_resizer(checkpoint_path, device)
     else:
@@ -229,5 +346,6 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion,
         uniform_first=uniform_first,
         uniform_times=uniform_times,
         target_source_times=target_source_times,
+        t_embed_max=t_embed_max,
     )
     return out.to(video)
