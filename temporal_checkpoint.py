@@ -111,11 +111,43 @@ def _resize_spatial(features, target_hw):
     return out
 
 
+class DeGhostTemporalBridge(nn.Module):
+    """Zero-initialized multi-dilation residual temporal de-ghosting block placed after _resample_temporal."""
+
+    def __init__(self, channels=512, mid_ch=128, emb_dim=64, dtype=None, device=None, operations=None):
+        super().__init__()
+        ops = operations or nn
+        self.norm = ops.GroupNorm(32, channels, eps=1e-6, dtype=dtype, device=device)
+        self.in_proj = ops.Conv3d(channels, mid_ch, 1, dtype=dtype, device=device)
+        self.dw_d1 = ops.Conv3d(
+            mid_ch, mid_ch, (5, 3, 3), padding=(2, 1, 1), dilation=(1, 1, 1), groups=mid_ch, dtype=dtype, device=device
+        )
+        self.dw_d2 = ops.Conv3d(
+            mid_ch, mid_ch, (5, 3, 3), padding=(4, 1, 1), dilation=(2, 1, 1), groups=mid_ch, dtype=dtype, device=device
+        )
+        self.fuse = ops.Conv3d(mid_ch * 2, mid_ch, 1, dtype=dtype, device=device)
+        self.emb_proj = ops.Linear(emb_dim, mid_ch * 2, dtype=dtype, device=device)
+        self.out_proj = ops.Conv3d(mid_ch, channels, 1, dtype=dtype, device=device)
+
+    def forward(self, x, out_emb):
+        h = self.in_proj(F.silu(self.norm(x)))
+        d1 = self.dw_d1(h)
+        d2 = self.dw_d2(h)
+        f = self.fuse(torch.cat((d1, d2), dim=1))
+        emb_out = self.emb_proj(F.silu(out_emb))
+        if emb_out.shape[0] == 1:
+            scale, shift = emb_out.view(1, -1, 1, 1, 1).chunk(2, dim=1)
+        else:
+            scale, shift = emb_out.transpose(0, 1).contiguous().view(1, -1, emb_out.shape[0], 1, 1).chunk(2, dim=1)
+        f = F.silu(f * (1.0 + scale.to(f.dtype)) + shift.to(f.dtype))
+        return x + self.out_proj(f)
+
+
 class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
     """Core MiniMaxH3LatentUpscaler extended with the optional temporal scale embedding (`t_embed`)."""
 
     def __init__(self, in_channels=24, channels=512, in_blocks=12, out_blocks=12, temporal_kernel=5,
-                 has_temporal=True, has_phase=False, native_4x=False, max_t_embed=2.0,
+                 has_temporal=True, has_phase=False, has_deghost=False, native_4x=False, max_t_embed=2.0,
                  dtype=None, device=None, operations=None):
         super().__init__(
             in_channels=in_channels,
@@ -129,6 +161,7 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
         )
         self.has_temporal = has_temporal
         self.has_phase = has_phase
+        self.has_deghost = bool(has_deghost)
         self.native_4x = bool(native_4x)
         self.max_t_embed = float(max_t_embed)
         if has_temporal:
@@ -153,6 +186,12 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
         else:
             self.in_phase_mlp = None
             self.out_phase_mlp = None
+        if has_deghost:
+            self.deghost_bridge = DeGhostTemporalBridge(
+                channels=channels, mid_ch=128, emb_dim=64, dtype=dtype, device=device, operations=operations
+            )
+        else:
+            self.deghost_bridge = None
 
     @staticmethod
     def _run_resblock_per_token(block, x, emb):
@@ -231,6 +270,8 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
         x = self._run_blocks_with_emb(self.in_blocks, x, in_emb)
         if needs_temporal:
             x = _resample_temporal(x, source_times, target_times)
+            if self.deghost_bridge is not None:
+                x = self.deghost_bridge(x, out_emb).contiguous(memory_format=torch.channels_last_3d)
         if target_hw is not None and tuple(x.shape[3:]) != target_hw:
             x = _resize_spatial(x, target_hw)
         x = self._run_blocks_with_emb(self.out_blocks, x, out_emb)
@@ -261,6 +302,7 @@ def load_resizer(checkpoint_path, device=None):
     dtype = sd["conv_in.weight"].dtype
     has_temporal = "t_embed.0.weight" in sd
     has_phase = "in_phase_mlp.0.weight" in sd and "out_phase_mlp.0.weight" in sd
+    has_deghost = "deghost_bridge.out_proj.weight" in sd
     meta = {}
     if path_str.lower().endswith(".safetensors"):
         from safetensors import safe_open
@@ -276,6 +318,7 @@ def load_resizer(checkpoint_path, device=None):
         temporal_kernel=sd["in_blocks.1.dwconv.weight"].shape[2],
         has_temporal=has_temporal,
         has_phase=has_phase,
+        has_deghost=has_deghost,
         native_4x=native_4x,
         max_t_embed=max_t_embed,
         dtype=dtype,
@@ -331,7 +374,150 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=No
 
     out_t = len(target_times) if needs_temporal else video.shape[2]
     out_hw = target_hw if target_hw is not None else (video.shape[3], video.shape[4])
+
+    # OOM protection for long clips (e.g. 10s+ with heavy 4x temporal expansion and/or 2x spatial):
+    # process in phase-aligned (multiple-of-5) overlapping chunks so 3D conv activations never exceed VRAM.
+    # Also chunk smaller clips if the full pass would exceed currently free VRAM and evict the loaded H3 UNET.
+    load_dev = patcher.load_device
+    full_mem_req = patcher.model.memory_required(video.shape, (out_t, out_hw[0], out_hw[1]))
+    model_bytes = getattr(patcher, "size", 0) or (256 * 1024 * 1024)
+    would_evict_unet = (
+        load_dev.type == "cuda"
+        and out_t > 20
+        and comfy.model_management.get_free_memory(load_dev) < (int(full_mem_req) + int(model_bytes) + 256 * 1024 * 1024)
+    )
+    if (
+        not uniform_first
+        and (
+            (out_t > 40 and out_t * out_hw[0] * out_hw[1] > 110_000)
+            or would_evict_unet
+        )
+    ):
+        eff_targets = list(target_times) if needs_temporal else list(source_times)
+        t_in = int(video.shape[2])
+        chunk_core = 15 if would_evict_unet and out_t * out_hw[0] * out_hw[1] <= 110_000 else 30  # exact multiple of 5
+        halo = 5         # exact multiple of 5 (1 H3 block)
+        out_buf = torch.empty(
+            (video.shape[0], video.shape[1], out_t, out_hw[0], out_hw[1]),
+            dtype=video.dtype,
+            device=video.device,
+        )
+        for c0 in range(0, out_t, chunk_core):
+            c1 = min(out_t, c0 + chunk_core)
+            w0 = max(0, c0 - halo)
+            w1 = min(out_t, c1 + halo)
+            sub_targets = eff_targets[w0:w1]
+            if needs_temporal:
+                t_lo = float(sub_targets[0]) - 6.0
+                t_hi = float(sub_targets[-1]) + 6.0
+                s0 = 0
+                while s0 + 5 < t_in and source_times[s0 + 5] <= t_lo:
+                    s0 += 5
+                s1 = t_in
+                while s1 - 1 > s0 + 2 and source_times[s1 - 2] >= t_hi:
+                    s1 -= 1
+                if s1 - s0 < 2:
+                    s0 = max(0, (s0 // 5) * 5)
+                    s1 = min(t_in, max(s0 + 2, s1))
+            else:
+                # Spatial-only 1-to-1 chunking: source indices must match output window [w0:w1]
+                # exactly so keep_start = c0 - w0 never shifts frames across chunk boundaries.
+                s0, s1 = w0, w1
+            sub_src = source_times[s0:s1]
+            sub_vid = video[:, :, s0:s1]
+            sub_out = _expand_video_single(
+                sub_vid,
+                patcher=patcher,
+                dtype=dtype,
+                target_hw=target_hw,
+                spatial_scale=spatial_scale,
+                ratio=ratio,
+                needs_temporal=needs_temporal,
+                source_times=sub_src,
+                target_times=sub_targets,
+                uniform_first=False,
+                uniform_times=None,
+                target_source_times=None,
+                t_embed_max=t_embed_max,
+            )
+            if int(sub_out.shape[2]) != (w1 - w0):
+                raise RuntimeError(
+                    f"Chunked expand_video produced {sub_out.shape[2]} tokens for window [{w0}:{w1}]."
+                )
+            keep_start = c0 - w0
+            keep_end = keep_start + (c1 - c0)
+            out_buf[:, :, c0:c1] = sub_out[:, :, keep_start:keep_end]
+            del sub_out
+        return out_buf
+
+    return _expand_video_single(
+        video,
+        patcher=patcher,
+        dtype=dtype,
+        target_hw=target_hw,
+        spatial_scale=spatial_scale,
+        ratio=ratio,
+        needs_temporal=needs_temporal,
+        source_times=source_times,
+        target_times=target_times,
+        uniform_first=uniform_first,
+        uniform_times=uniform_times,
+        target_source_times=target_source_times,
+        t_embed_max=t_embed_max,
+    )
+
+
+@torch.no_grad()
+def _expand_video_single(
+    video,
+    *,
+    patcher,
+    dtype,
+    target_hw,
+    spatial_scale,
+    ratio,
+    needs_temporal,
+    source_times,
+    target_times,
+    uniform_first,
+    uniform_times,
+    target_source_times,
+    t_embed_max,
+):
+    out_t = len(target_times) if needs_temporal else video.shape[2]
+    out_hw = target_hw if target_hw is not None else (video.shape[3], video.shape[4])
     mem_req = patcher.model.memory_required(video.shape, (out_t, out_hw[0], out_hw[1]))
+    load_dev = patcher.load_device
+    # Fast zero-evict path: if the tiny (~136 MB) resizer + activations fit in currently free VRAM,
+    # run it directly and immediately move it back to CPU without calling load_models_gpu (which
+    # would otherwise evict a 21 GB MiniMax H3 diffusion model and add an 18-35s Pass-2 reload).
+    model_bytes = getattr(patcher, "size", 0) or (256 * 1024 * 1024)
+    needed_bytes = int(mem_req) + int(model_bytes) + 256 * 1024 * 1024
+    if load_dev.type == "cuda" and comfy.model_management.get_free_memory(load_dev) >= needed_bytes:
+        try:
+            patcher.model.to(load_dev)
+            x = video.to(device=load_dev, dtype=dtype)
+            out = patcher.model.forward_temporal(
+                x,
+                target_hw=target_hw,
+                spatial_scale=spatial_scale,
+                ratio=ratio,
+                needs_temporal=needs_temporal,
+                source_times=source_times,
+                target_times=target_times,
+                uniform_first=uniform_first,
+                uniform_times=uniform_times,
+                target_source_times=target_source_times,
+                t_embed_max=t_embed_max,
+            )
+            result = out.to(video)
+            del x, out
+            patcher.model.to(patcher.offload_device)
+            torch.cuda.empty_cache()
+            return result
+        except torch.OutOfMemoryError:
+            patcher.model.to(patcher.offload_device)
+            torch.cuda.empty_cache()
     comfy.model_management.load_models_gpu([patcher], memory_required=mem_req)
 
     x = video.to(device=patcher.load_device, dtype=dtype)
@@ -348,4 +534,8 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=No
         target_source_times=target_source_times,
         t_embed_max=t_embed_max,
     )
-    return out.to(video)
+    result = out.to(video)
+    del x, out
+    comfy.model_management.unload_model_and_clones(patcher)
+    comfy.model_management.soft_empty_cache()
+    return result

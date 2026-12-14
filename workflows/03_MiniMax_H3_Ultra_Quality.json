@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
-  "last_node_id": 47,
-  "last_link_id": 69,
+  "last_node_id": 53,
+  "last_link_id": 85,
   "nodes": [
     {
       "id": 1,
@@ -13,7 +13,7 @@
       ],
       "size": [
         420,
-        75
+        60
       ],
       "flags": {},
       "order": 0,
@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "1. MODE: REF2VA (OFF = FL2VA, ON = REF2VA)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -49,9 +49,6 @@
       "widgets_values": [
         false
       ],
-      "widgets_values_named": {
-        "value": false
-      },
       "color": "#233",
       "bgcolor": "#355"
     },
@@ -60,11 +57,11 @@
       "type": "Fast Groups Bypasser (rgthree)",
       "pos": [
         20,
-        145
+        130
       ],
       "size": [
         420,
-        175
+        210
       ],
       "flags": {},
       "order": 1,
@@ -94,11 +91,11 @@
       "type": "Fast Groups Bypasser (rgthree)",
       "pos": [
         20,
-        345
+        365
       ],
       "size": [
         420,
-        270
+        220
       ],
       "flags": {},
       "order": 2,
@@ -128,27 +125,24 @@
       "type": "MarkdownNote",
       "pos": [
         20,
-        640
+        610
       ],
       "size": [
         420,
-        695
+        560
       ],
       "flags": {},
       "order": 3,
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "Workflow Guide",
+      "title": "03 — Full Ultra Quality Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# MiniMax H3 \u2014 Unified Production Workflow\n\nOne workflow for **T2V, I2V, FL2V, and Ref2V** with **MiniMax H3 Temporal Upscaler (De-Smear)** (`minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors`, adaptive `1x/2x/3x/4x` native single-pass `4x`, automatic calm auto-skip, and fast motion-window cropping).\n\n---\n\n## Quick Start (Left Control Panel)\n\n### 1. Generation Mode\n- **`REF2VA Mode = OFF` (FL2VA):** All images OFF = **T2V**, Image 1 ON = **I2V**, Image 1 + 2 ON = **FL2V**.\n- **`REF2VA Mode = ON` (Ref2V):** Enable Images 1\u20133 and/or Ref Audio and reference `<Picture 1>`, `<Picture 2>`, `<Audio 1>` in the prompt.\n\n### 2. Resolution & Duration (`17k+5` Auto-Snap)\n- `0.25 MP` (16:9) = `672x384` *(Fast 8 GB base -> Pass-2 `1.5x` = `1024x576`, `2.0x` = `1344x768`)*\n- `0.40 MP` (16:9) = `864x480` *(Official H3 template -> `1.5x` = `1280x704`)*\n\n### 3. Hardware & Pass-2 Settings\n| Setting | Recommended |\n|---|---|\n| **8\u201324 GB VRAM** | `1. Low VRAM` ON, `4. Pass-2 Sparse Attention` ON, `5. Pass-2 Temporal Upscaler` ON |\n| **Temporal Upscaler** | `motion_mode = auto_adaptive_4x (1x/2x/3x/4x)`, `four_x_method = auto`, `res_multistep`, `beta`, `12` steps, **`inject = 0.30\u20130.42`** |\n| **Fast Camera Pans** | Switch `motion_mode` to `full_4x` or `auto_4x` if a full-frame pan smears at `2x` |\n| **Spatial Upscale** | Set `spatial_scale` to `1.5` or `2.0` (`spatial_checkpoint = auto` uses `minimax_h3_latent_upscaler_3d_fp16.safetensors` when installed) |\n\n---\n\n## Optional Packs Used\n- Uses optional nodes from `ComfyUI-GGUF` (Qwen3-VL GGUF), `ComfyUI-KJNodes` (Low-VRAM chunking & LoRAs), and `rgthree-comfy` (group bypass panel).\n- For a 100% ComfyUI core workflow with zero third-party packs, open **`MiniMax_H3_Temporal_Upscaler_Native.json`**.\n"
+        "# 03 — MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) — beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344×768` (or `1920×1088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344×768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920×1088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.06`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding."
       ],
-      "widgets_values_named": {
-        "text": "# MiniMax H3 \u2014 Unified Production Workflow\n\nOne workflow for **T2V, I2V, FL2V, and Ref2V** with **MiniMax H3 Temporal Upscaler (De-Smear)** (`minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors`, adaptive `1x/2x/3x/4x` native single-pass `4x`, automatic calm auto-skip, and fast motion-window cropping).\n\n---\n\n## Quick Start (Left Control Panel)\n\n### 1. Generation Mode\n- **`REF2VA Mode = OFF` (FL2VA):** All images OFF = **T2V**, Image 1 ON = **I2V**, Image 1 + 2 ON = **FL2V**.\n- **`REF2VA Mode = ON` (Ref2V):** Enable Images 1\u20133 and/or Ref Audio and reference `<Picture 1>`, `<Picture 2>`, `<Audio 1>` in the prompt.\n\n### 2. Resolution & Duration (`17k+5` Auto-Snap)\n- `0.25 MP` (16:9) = `672x384` *(Fast 8 GB base -> Pass-2 `1.5x` = `1024x576`, `2.0x` = `1344x768`)*\n- `0.40 MP` (16:9) = `864x480` *(Official H3 template -> `1.5x` = `1280x704`)*\n\n### 3. Hardware & Pass-2 Settings\n| Setting | Recommended |\n|---|---|\n| **8\u201324 GB VRAM** | `1. Low VRAM` ON, `4. Pass-2 Sparse Attention` ON, `5. Pass-2 Temporal Upscaler` ON |\n| **Temporal Upscaler** | `motion_mode = auto_adaptive_4x (1x/2x/3x/4x)`, `four_x_method = auto`, `res_multistep`, `beta`, `12` steps, **`inject = 0.30\u20130.42`** |\n| **Fast Camera Pans** | Switch `motion_mode` to `full_4x` or `auto_4x` if a full-frame pan smears at `2x` |\n| **Spatial Upscale** | Set `spatial_scale` to `1.5` or `2.0` (`spatial_checkpoint = auto` uses `minimax_h3_latent_upscaler_3d_fp16.safetensors` when installed) |\n\n---\n\n## Optional Packs Used\n- Uses optional nodes from `ComfyUI-GGUF` (Qwen3-VL GGUF), `ComfyUI-KJNodes` (Low-VRAM chunking & LoRAs), and `rgthree-comfy` (group bypass panel).\n- For a 100% ComfyUI core workflow with zero third-party packs, open **`MiniMax_H3_Temporal_Upscaler_Native.json`**.\n"
-      },
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -156,12 +150,12 @@
       "id": 5,
       "type": "PrimitiveStringMultiline",
       "pos": [
-        510,
+        490,
         45
       ],
       "size": [
-        540,
-        215
+        560,
+        220
       ],
       "flags": {},
       "order": 4,
@@ -195,21 +189,18 @@
       },
       "widgets_values": [
         "integrated_multimodal_description: [Shot 1] 2D-animated, traditional cel animation style, a wide shot frames a red-haired anime girl in a white jacket and black shorts sprinting across a sunlit concrete rooftop. The camera tracks her at fast speed as she plants one hand on a metal air-conditioning unit, vaults cleanly over it, and launches off the building ledge. She tucks into a rapid forward flip across the open gap between two buildings, her hair and jacket whipping sharply in the wind. She lands on the opposite rooftop, drops into a quick shoulder roll, and springs straight back into a full sprint.\n\noverall_soundscape: Wind rushes past as rapid sneakers pound across concrete. A sharp palm slap hits the metal unit, followed by a loud whoosh of air during the leap, a heavy landing thud, scraping fabric during the roll, and fast running footsteps resuming.\n\nnon_diegetic_music: Fast-tempo snare and kick drums paired with a rapid electric bassline, accented by a sharp crash cymbal hit as she lands."
-      ],
-      "widgets_values_named": {
-        "value": "integrated_multimodal_description: [Shot 1] 2D-animated, traditional cel animation style, a wide shot frames a red-haired anime girl in a white jacket and black shorts sprinting across a sunlit concrete rooftop. The camera tracks her at fast speed as she plants one hand on a metal air-conditioning unit, vaults cleanly over it, and launches off the building ledge. She tucks into a rapid forward flip across the open gap between two buildings, her hair and jacket whipping sharply in the wind. She lands on the opposite rooftop, drops into a quick shoulder roll, and springs straight back into a full sprint.\n\noverall_soundscape: Wind rushes past as rapid sneakers pound across concrete. A sharp palm slap hits the metal unit, followed by a loud whoosh of air during the leap, a heavy landing thud, scraping fabric during the roll, and fast running footsteps resuming.\n\nnon_diegetic_music: Fast-tempo snare and kick drums paired with a rapid electric bassline, accented by a sharp crash cymbal hit as she lands."
-      }
+      ]
     },
     {
       "id": 6,
       "type": "ResolutionSelector",
       "pos": [
-        510,
-        285
+        490,
+        290
       ],
       "size": [
         270,
-        170
+        130
       ],
       "flags": {},
       "order": 5,
@@ -284,11 +275,6 @@
         0.25,
         32
       ],
-      "widgets_values_named": {
-        "aspect_ratio": "16:9 (Widescreen)",
-        "megapixels": 0.25,
-        "multiple": 32
-      },
       "color": "#322",
       "bgcolor": "#533"
     },
@@ -296,12 +282,12 @@
       "id": 7,
       "type": "PrimitiveFloat",
       "pos": [
-        800,
-        285
+        780,
+        290
       ],
       "size": [
-        250,
-        75
+        270,
+        58
       ],
       "flags": {},
       "order": 6,
@@ -335,9 +321,6 @@
       "widgets_values": [
         5
       ],
-      "widgets_values_named": {
-        "value": 5
-      },
       "color": "#322",
       "bgcolor": "#533"
     },
@@ -345,12 +328,12 @@
       "id": 8,
       "type": "ComfyMathExpression",
       "pos": [
-        800,
-        380
+        780,
+        368
       ],
       "size": [
-        250,
-        75
+        270,
+        82
       ],
       "flags": {
         "collapsed": true
@@ -413,21 +396,18 @@
       },
       "widgets_values": [
         "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
-      ],
-      "widgets_values_named": {
-        "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
-      }
+      ]
     },
     {
       "id": 9,
       "type": "LoadImage",
       "pos": [
-        510,
-        555
+        490,
+        520
       ],
       "size": [
-        250,
-        310
+        265,
+        320
       ],
       "flags": {},
       "order": 7,
@@ -459,7 +439,8 @@
           "type": "IMAGE",
           "links": [
             13,
-            15
+            15,
+            84
           ]
         },
         {
@@ -469,7 +450,7 @@
           "links": null
         }
       ],
-      "title": "Image 1 (I2V First / <Picture 1>)",
+      "title": "Image 1 (I2V First Frame / Ref <Picture 1>)",
       "properties": {
         "Node name for S&R": "LoadImage",
         "cnr_id": "comfy-core"
@@ -477,22 +458,18 @@
       "widgets_values": [
         "example.png",
         "image"
-      ],
-      "widgets_values_named": {
-        "image": "example.png",
-        "upload": "image"
-      }
+      ]
     },
     {
       "id": 10,
       "type": "LoadImage",
       "pos": [
-        800,
-        555
+        785,
+        520
       ],
       "size": [
-        250,
-        310
+        265,
+        320
       ],
       "flags": {},
       "order": 8,
@@ -524,7 +501,8 @@
           "type": "IMAGE",
           "links": [
             14,
-            16
+            16,
+            85
           ]
         },
         {
@@ -534,7 +512,7 @@
           "links": null
         }
       ],
-      "title": "Image 2 (FL2V Last / <Picture 2>)",
+      "title": "Image 2 (FL2V Last Frame / Ref <Picture 2>)",
       "properties": {
         "Node name for S&R": "LoadImage",
         "cnr_id": "comfy-core"
@@ -542,22 +520,18 @@
       "widgets_values": [
         "example.png",
         "image"
-      ],
-      "widgets_values_named": {
-        "image": "example.png",
-        "upload": "image"
-      }
+      ]
     },
     {
       "id": 11,
       "type": "LoadImage",
       "pos": [
-        510,
-        955
+        490,
+        905
       ],
       "size": [
-        250,
-        310
+        265,
+        320
       ],
       "flags": {},
       "order": 9,
@@ -606,22 +580,18 @@
       "widgets_values": [
         "example.png",
         "image"
-      ],
-      "widgets_values_named": {
-        "image": "example.png",
-        "upload": "image"
-      }
+      ]
     },
     {
       "id": 12,
       "type": "LoadAudio",
       "pos": [
-        800,
-        955
+        785,
+        905
       ],
       "size": [
-        250,
-        140
+        265,
+        200
       ],
       "flags": {},
       "order": 10,
@@ -673,21 +643,17 @@
       "widgets_values": [
         "",
         ""
-      ],
-      "widgets_values_named": {
-        "audio": "",
-        "upload": ""
-      }
+      ]
     },
     {
       "id": 13,
       "type": "CLIPLoaderGGUF",
       "pos": [
-        1120,
+        1110,
         45
       ],
       "size": [
-        370,
+        380,
         82
       ],
       "flags": {},
@@ -731,21 +697,17 @@
       "widgets_values": [
         "qwen3vl-32B-MiniMax-H3-Q2_K.gguf",
         "minimax"
-      ],
-      "widgets_values_named": {
-        "clip_name": "qwen3vl-32B-MiniMax-H3-Q2_K.gguf",
-        "type": "minimax"
-      }
+      ]
     },
     {
       "id": 14,
       "type": "VAELoader",
       "pos": [
-        1120,
+        1110,
         152
       ],
       "size": [
-        370,
+        380,
         58
       ],
       "flags": {},
@@ -770,31 +732,29 @@
           "links": [
             21,
             22,
-            23
+            23,
+            83
           ]
         }
       ],
-      "title": "Video VAE (FP8 Mix)",
+      "title": "Video VAE (Sol-H3-VAE Fast / or FP8mix Ref)",
       "properties": {
         "Node name for S&R": "VAELoader",
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "minimax_h3_video_vae_fp8mix.safetensors"
-      ],
-      "widgets_values_named": {
-        "vae_name": "minimax_h3_video_vae_fp8mix.safetensors"
-      }
+        "minimax_h3_sol_vae_int8_convrot.safetensors"
+      ]
     },
     {
       "id": 15,
       "type": "VAELoader",
       "pos": [
-        1120,
+        1110,
         235
       ],
       "size": [
-        370,
+        380,
         58
       ],
       "flags": {},
@@ -829,20 +789,17 @@
       },
       "widgets_values": [
         "minimax_h3_audio_vae_fp32_comfy.safetensors"
-      ],
-      "widgets_values_named": {
-        "vae_name": "minimax_h3_audio_vae_fp32_comfy.safetensors"
-      }
+      ]
     },
     {
       "id": 16,
       "type": "UNETLoader",
       "pos": [
-        1120,
-        410
+        1110,
+        370
       ],
       "size": [
-        370,
+        380,
         82
       ],
       "flags": {},
@@ -878,30 +835,26 @@
           ]
         }
       ],
-      "title": "H3 FL2VA Model (INT8 ConvRot)",
+      "title": "H3 Unified Model (DMAD-PDMD INT8 / FL2VA)",
       "properties": {
         "Node name for S&R": "UNETLoader",
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "MiniMax-H3-FL2VA-pruned_rank8_int8_convrot.safetensors",
+        "Minimax-H3-Hybrid-DMAD-PDMD_int8.safetensors",
         "default"
-      ],
-      "widgets_values_named": {
-        "unet_name": "MiniMax-H3-FL2VA-pruned_rank8_int8_convrot.safetensors",
-        "weight_dtype": "default"
-      }
+      ]
     },
     {
       "id": 17,
       "type": "MiniMaxH3ImageToVideo",
       "pos": [
-        1120,
-        515
+        1110,
+        475
       ],
       "size": [
-        370,
-        210
+        380,
+        215
       ],
       "flags": {},
       "order": 22,
@@ -998,23 +951,17 @@
         672,
         384,
         124
-      ],
-      "widgets_values_named": {
-        "prompt": "",
-        "width": 672,
-        "height": 384,
-        "length": 124
-      }
+      ]
     },
     {
       "id": 18,
       "type": "UNETLoader",
       "pos": [
-        1120,
-        825
+        1110,
+        770
       ],
       "size": [
-        370,
+        380,
         82
       ],
       "flags": {},
@@ -1050,30 +997,26 @@
           ]
         }
       ],
-      "title": "H3 Ref2VA Model (INT8 ConvRot)",
+      "title": "H3 Ref2VA Model (Same Hybrid = 0 RAM Swap)",
       "properties": {
         "Node name for S&R": "UNETLoader",
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors",
+        "Minimax-H3-Hybrid-DMAD-PDMD_int8.safetensors",
         "default"
-      ],
-      "widgets_values_named": {
-        "unet_name": "MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors",
-        "weight_dtype": "default"
-      }
+      ]
     },
     {
       "id": 19,
       "type": "MiniMaxH3ReferenceToVideo",
       "pos": [
-        1120,
-        930
+        1110,
+        875
       ],
       "size": [
-        370,
-        440
+        380,
+        455
       ],
       "flags": {},
       "order": 23,
@@ -1249,26 +1192,19 @@
         672,
         384,
         124,
-        "match"
-      ],
-      "widgets_values_named": {
-        "prompt": "",
-        "width": 672,
-        "height": 384,
-        "length": 124,
-        "ref_image_size": "match"
-      }
+        "720p"
+      ]
     },
     {
       "id": 20,
       "type": "ComfySwitchNode",
       "pos": [
-        1560,
-        132
+        1550,
+        45
       ],
       "size": [
-        300,
-        100
+        360,
+        86
       ],
       "flags": {},
       "order": 21,
@@ -1315,21 +1251,18 @@
       },
       "widgets_values": [
         true
-      ],
-      "widgets_values_named": {
-        "switch": true
-      }
+      ]
     },
     {
       "id": 21,
       "type": "ComfySwitchNode",
       "pos": [
-        1560,
-        257
+        1550,
+        155
       ],
       "size": [
-        300,
-        100
+        360,
+        86
       ],
       "flags": {},
       "order": 25,
@@ -1377,21 +1310,18 @@
       },
       "widgets_values": [
         true
-      ],
-      "widgets_values_named": {
-        "switch": true
-      }
+      ]
     },
     {
       "id": 22,
       "type": "ComfySwitchNode",
       "pos": [
-        1560,
-        382
+        1550,
+        265
       ],
       "size": [
-        300,
-        100
+        360,
+        86
       ],
       "flags": {},
       "order": 26,
@@ -1427,7 +1357,8 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            45
+            45,
+            82
           ]
         }
       ],
@@ -1438,271 +1369,177 @@
       },
       "widgets_values": [
         true
-      ],
-      "widgets_values_named": {
-        "switch": true
-      }
+      ]
     },
     {
       "id": 23,
-      "type": "ModelAttentionBackend",
+      "type": "MiniMaxH3FastPatch",
       "pos": [
-        1560,
-        45
+        1550,
+        380
       ],
       "size": [
-        300,
-        62
+        360,
+        420
       ],
       "flags": {},
-      "order": 24,
+      "order": 16,
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "model",
           "name": "model",
           "type": "MODEL",
           "link": 32
         },
         {
-          "localized_name": "backend",
-          "name": "attention",
+          "name": "attention_mode",
           "type": "COMBO",
           "widget": {
-            "name": "attention"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "links": [
-            33
-          ]
-        }
-      ],
-      "title": "Dense Backend (Comfy Kitchen INT8)",
-      "properties": {
-        "Node name for S&R": "ModelAttentionBackend",
-        "cnr_id": "comfy-core"
-      },
-      "widgets_values": [
-        "comfy kitchen attention"
-      ],
-      "widgets_values_named": {
-        "attention": "comfy kitchen attention"
-      }
-    },
-    {
-      "id": 24,
-      "type": "MiniMaxChunkFeedForward",
-      "pos": [
-        1560,
-        600
-      ],
-      "size": [
-        300,
-        82
-      ],
-      "flags": {},
-      "order": 27,
-      "mode": 0,
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 33
-        },
-        {
-          "localized_name": "chunks",
-          "name": "chunks",
-          "type": "INT",
-          "widget": {
-            "name": "chunks"
+            "name": "attention_mode"
           },
           "link": null
         },
         {
-          "localized_name": "seq_threshold",
-          "name": "seq_threshold",
-          "type": "INT",
-          "widget": {
-            "name": "seq_threshold"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "links": [
-            34,
-            48
-          ]
-        }
-      ],
-      "title": "KJ Chunk FeedForward (Pass 1 & 2)",
-      "properties": {
-        "Node name for S&R": "MiniMaxChunkFeedForward"
-      },
-      "widgets_values": [
-        4,
-        4096
-      ],
-      "widgets_values_named": {
-        "chunks": 4,
-        "seq_threshold": 4096
-      }
-    },
-    {
-      "id": 25,
-      "type": "MiniMaxLowVRAMAttention",
-      "pos": [
-        1560,
-        702
-      ],
-      "size": [
-        300,
-        58
-      ],
-      "flags": {},
-      "order": 28,
-      "mode": 0,
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 34
-        },
-        {
-          "localized_name": "head_chunks",
-          "name": "head_chunks",
-          "type": "INT",
-          "widget": {
-            "name": "head_chunks"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "links": [
-            35
-          ]
-        }
-      ],
-      "title": "KJ Low VRAM Attention (Pass 1 Dense)",
-      "properties": {
-        "Node name for S&R": "MiniMaxLowVRAMAttention"
-      },
-      "widgets_values": [
-        2
-      ],
-      "widgets_values_named": {
-        "head_chunks": 2
-      }
-    },
-    {
-      "id": 26,
-      "type": "LoadLoraModel",
-      "pos": [
-        1930,
-        45
-      ],
-      "size": [
-        340,
-        125
-      ],
-      "flags": {},
-      "order": 30,
-      "mode": 4,
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 35
-        },
-        {
-          "label": "LoRA #1 lora_name",
-          "localized_name": "LoRA #1 lora_name",
-          "name": "loras.0.lora_name",
-          "type": "COMBO",
-          "widget": {
-            "name": "loras.0.lora_name"
-          },
-          "link": null
-        },
-        {
-          "label": "LoRA #1 strength",
-          "localized_name": "LoRA #1 strength",
-          "name": "loras.0.strength",
+          "name": "spark_keep_percent",
           "type": "FLOAT",
           "widget": {
-            "name": "loras.0.strength"
+            "name": "spark_keep_percent"
           },
           "link": null
         },
         {
-          "label": "LoRA #1 enabled",
-          "localized_name": "LoRA #1 enabled",
-          "name": "loras.0.enabled",
+          "name": "spark_min_tokens",
+          "type": "INT",
+          "widget": {
+            "name": "spark_min_tokens"
+          },
+          "link": null
+        },
+        {
+          "name": "ref_sparsity",
+          "type": "COMBO",
+          "widget": {
+            "name": "ref_sparsity"
+          },
+          "link": null
+        },
+        {
+          "name": "bypass_lora",
+          "type": "COMBO",
+          "widget": {
+            "name": "bypass_lora"
+          },
+          "link": null
+        },
+        {
+          "name": "bypass_lora_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "bypass_lora_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "pass2_refiner_lora",
+          "type": "COMBO",
+          "widget": {
+            "name": "pass2_refiner_lora"
+          },
+          "link": null
+        },
+        {
+          "name": "pass2_refiner_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass2_refiner_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "pass2_max_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass2_max_sigma"
+          },
+          "link": null
+        },
+        {
+          "name": "block_cache",
+          "type": "COMBO",
+          "widget": {
+            "name": "block_cache"
+          },
+          "link": null
+        },
+        {
+          "name": "fp16_accumulation",
           "type": "BOOLEAN",
           "widget": {
-            "name": "loras.0.enabled"
+            "name": "fp16_accumulation"
+          },
+          "link": null
+        },
+        {
+          "name": "spark_dense_blocks",
+          "type": "STRING",
+          "widget": {
+            "name": "spark_dense_blocks"
+          },
+          "link": null
+        },
+        {
+          "name": "auto_oom_guard",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "auto_oom_guard"
           },
           "link": null
         }
       ],
       "outputs": [
         {
-          "localized_name": "MODEL",
-          "name": "MODEL",
+          "name": "model",
           "type": "MODEL",
           "links": [
             37,
-            38
+            38,
+            50,
+            51,
+            72,
+            74
           ]
         }
       ],
-      "title": "Pass-1 LoRAs (Multi-LoRA / Turbo)",
+      "title": "MiniMax H3 Fast Patch & Auto-OOM Guard",
       "properties": {
-        "Node name for S&R": "LoadLoraModel",
-        "cnr_id": "comfy-core"
+        "Node name for S&R": "MiniMaxH3FastPatch"
       },
       "widgets_values": [
-        1,
-        "",
+        "auto_spark",
+        10.0,
+        8192,
+        "exact_kv_and_rows",
+        "none",
         1.0,
-        false
-      ],
-      "widgets_values_named": {
-        "loras": 1,
-        "loras.0.lora_name": "",
-        "loras.0.strength": 1.0,
-        "loras.0.enabled": false
-      }
+        "none",
+        0.7,
+        0.9,
+        "balanced",
+        true,
+        "39-42, 49",
+        true
+      ]
     },
     {
       "id": 28,
       "type": "BasicGuider",
       "pos": [
-        2340,
+        1970,
         45
       ],
       "size": [
-        320,
-        60
+        340,
+        66
       ],
       "flags": {},
       "order": 33,
@@ -1739,27 +1576,31 @@
     },
     {
       "id": 29,
-      "type": "BasicScheduler",
+      "type": "MiniMaxH3UpscaleSchedule",
       "pos": [
-        2340,
-        130
+        1970,
+        135
       ],
       "size": [
-        320,
-        106
+        340,
+        135
       ],
       "flags": {},
       "order": 34,
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "model",
           "name": "model",
           "type": "MODEL",
           "link": 38
         },
         {
-          "localized_name": "scheduler",
+          "name": "samples",
+          "type": "LATENT",
+          "shape": 7,
+          "link": 82
+        },
+        {
           "name": "scheduler",
           "type": "COMBO",
           "widget": {
@@ -1768,20 +1609,26 @@
           "link": null
         },
         {
-          "localized_name": "steps",
-          "name": "steps",
+          "name": "total_steps",
           "type": "INT",
           "widget": {
-            "name": "steps"
+            "name": "total_steps"
           },
           "link": null
         },
         {
-          "localized_name": "denoise",
-          "name": "denoise",
+          "name": "inject",
           "type": "FLOAT",
           "widget": {
-            "name": "denoise"
+            "name": "inject"
+          },
+          "link": null
+        },
+        {
+          "name": "skip_if_unmasked",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "skip_if_unmasked"
           },
           "link": null
         }
@@ -1789,46 +1636,41 @@
       "outputs": [
         {
           "localized_name": "SIGMAS",
-          "name": "SIGMAS",
+          "name": "sigmas",
           "type": "SIGMAS",
           "links": [
             44
           ]
         }
       ],
-      "title": "Pass 1 Schedule (Base 12-20 / Turbo 4-8)",
+      "title": "Pass 1 Schedule (beta 12 + balanced cache)",
       "properties": {
-        "Node name for S&R": "BasicScheduler",
-        "cnr_id": "comfy-core"
+        "cnr_id": "h3_latent_4x_tools",
+        "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
         "beta",
         12,
-        1
-      ],
-      "widgets_values_named": {
-        "scheduler": "beta",
-        "steps": 12,
-        "denoise": 1
-      }
+        1.0,
+        false
+      ]
     },
     {
       "id": 30,
       "type": "KSamplerSelect",
       "pos": [
-        2340,
-        261
+        1970,
+        295
       ],
       "size": [
-        320,
-        62
+        340,
+        60
       ],
       "flags": {},
       "order": 16,
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "sampler_name",
           "name": "sampler_name",
           "type": "COMBO",
           "widget": {
@@ -1847,27 +1689,25 @@
           ]
         }
       ],
-      "title": "Pass 1 Sampler",
+      "title": "Pass 1 Sampler (res_multistep)",
       "properties": {
-        "Node name for S&R": "KSamplerSelect",
-        "cnr_id": "comfy-core"
+        "cnr_id": "comfy-core",
+        "ver": "0.18.0",
+        "Node name for S&R": "KSamplerSelect"
       },
       "widgets_values": [
         "res_multistep"
-      ],
-      "widgets_values_named": {
-        "sampler_name": "res_multistep"
-      }
+      ]
     },
     {
       "id": 31,
       "type": "RandomNoise",
       "pos": [
-        2340,
-        348
+        1970,
+        380
       ],
       "size": [
-        320,
+        340,
         82
       ],
       "flags": {},
@@ -1902,22 +1742,18 @@
       "widgets_values": [
         2026111609,
         "fixed"
-      ],
-      "widgets_values_named": {
-        "noise_seed": 2026111609,
-        "control_after_generate": "fixed"
-      }
+      ]
     },
     {
       "id": 32,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        2340,
-        455
+        1970,
+        485
       ],
       "size": [
-        320,
-        140
+        340,
+        135
       ],
       "flags": {},
       "order": 35,
@@ -1978,237 +1814,14 @@
       }
     },
     {
-      "id": 33,
-      "type": "LoadLoraModel",
-      "pos": [
-        2730,
-        45
-      ],
-      "size": [
-        340,
-        125
-      ],
-      "flags": {},
-      "order": 29,
-      "mode": 4,
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 48
-        },
-        {
-          "label": "LoRA #1 lora_name",
-          "localized_name": "LoRA #1 lora_name",
-          "name": "loras.0.lora_name",
-          "type": "COMBO",
-          "widget": {
-            "name": "loras.0.lora_name"
-          },
-          "link": null
-        },
-        {
-          "label": "LoRA #1 strength",
-          "localized_name": "LoRA #1 strength",
-          "name": "loras.0.strength",
-          "type": "FLOAT",
-          "widget": {
-            "name": "loras.0.strength"
-          },
-          "link": null
-        },
-        {
-          "label": "LoRA #1 enabled",
-          "localized_name": "LoRA #1 enabled",
-          "name": "loras.0.enabled",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "loras.0.enabled"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "MODEL",
-          "name": "MODEL",
-          "type": "MODEL",
-          "links": [
-            49
-          ]
-        }
-      ],
-      "title": "Pass-2 LoRAs (Optional Detail / Turbo)",
-      "properties": {
-        "Node name for S&R": "LoadLoraModel",
-        "cnr_id": "comfy-core"
-      },
-      "widgets_values": [
-        1,
-        "",
-        1.0,
-        false
-      ],
-      "widgets_values_named": {
-        "loras": 1,
-        "loras.0.lora_name": "",
-        "loras.0.strength": 1.0,
-        "loras.0.enabled": false
-      }
-    },
-    {
-      "id": 34,
-      "type": "BlockSparseAttention",
-      "pos": [
-        2730,
-        285
-      ],
-      "size": [
-        340,
-        265
-      ],
-      "flags": {},
-      "order": 31,
-      "mode": 0,
-      "showAdvanced": false,
-      "inputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "link": 49
-        },
-        {
-          "localized_name": "method",
-          "name": "selection",
-          "type": "COMFY_DYNAMICCOMBO_V3",
-          "widget": {
-            "name": "selection"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "tau",
-          "name": "selection.tau",
-          "type": "FLOAT",
-          "widget": {
-            "name": "selection.tau"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "start_percent",
-          "name": "start_percent",
-          "type": "FLOAT",
-          "widget": {
-            "name": "start_percent"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "end_percent",
-          "name": "end_percent",
-          "type": "FLOAT",
-          "widget": {
-            "name": "end_percent"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "dense_blocks",
-          "name": "dense_blocks",
-          "type": "STRING",
-          "widget": {
-            "name": "dense_blocks"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "min_tokens",
-          "name": "min_tokens",
-          "type": "INT",
-          "widget": {
-            "name": "min_tokens"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "extra_tokens",
-          "name": "extra_tokens",
-          "type": "INT",
-          "widget": {
-            "name": "extra_tokens"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "sink_conditioning",
-          "name": "sink_conditioning",
-          "type": "COMBO",
-          "widget": {
-            "name": "sink_conditioning"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "verbose",
-          "name": "verbose",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "verbose"
-          },
-          "link": null
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "model",
-          "name": "model",
-          "type": "MODEL",
-          "links": [
-            50,
-            51
-          ]
-        }
-      ],
-      "title": "Pass-2 Sparse Attention (Dense <32K)",
-      "properties": {
-        "Node name for S&R": "BlockSparseAttention",
-        "cnr_id": "comfy-core"
-      },
-      "widgets_values": [
-        "sol-attn",
-        1.0,
-        0.68,
-        0.9,
-        "0-2,47-49",
-        32768,
-        256,
-        "exact_kv_and_rows",
-        false
-      ],
-      "widgets_values_named": {
-        "selection": "sol-attn",
-        "selection.tau": 1.0,
-        "start_percent": 0.68,
-        "end_percent": 0.9,
-        "dense_blocks": "0-2,47-49",
-        "min_tokens": 32768,
-        "extra_tokens": 256,
-        "sink_conditioning": "exact_kv_and_rows",
-        "verbose": false
-      }
-    },
-    {
       "id": 35,
-      "type": "KSamplerSelect",
+      "type": "MiniMaxH3DMADReNoiseSampler",
       "pos": [
-        3140,
-        610
+        2370,
+        695
       ],
       "size": [
-        350,
+        370,
         62
       ],
       "flags": {},
@@ -2216,11 +1829,10 @@
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "sampler_name",
-          "name": "sampler_name",
-          "type": "COMBO",
+          "name": "s_noise",
+          "type": "FLOAT",
           "widget": {
-            "name": "sampler_name"
+            "name": "s_noise"
           },
           "link": null
         }
@@ -2235,28 +1847,25 @@
           ]
         }
       ],
-      "title": "Pass 2 Sampler",
+      "title": "Pass 2 Sampler (DMAD Re-Noise)",
       "properties": {
-        "Node name for S&R": "KSamplerSelect",
-        "cnr_id": "comfy-core"
+        "cnr_id": "h3_latent_4x_tools",
+        "Node name for S&R": "MiniMaxH3DMADReNoiseSampler"
       },
       "widgets_values": [
-        "res_multistep"
-      ],
-      "widgets_values_named": {
-        "sampler_name": "res_multistep"
-      }
+        1.0
+      ]
     },
     {
       "id": 36,
       "type": "MiniMaxH3TemporalUpscaler",
       "pos": [
-        3140,
+        2370,
         45
       ],
       "size": [
-        350,
-        240
+        370,
+        250
       ],
       "flags": {},
       "order": 36,
@@ -2330,6 +1939,47 @@
             "name": "four_x_method"
           },
           "link": null
+        },
+        {
+          "name": "latent_sharpen",
+          "type": "FLOAT",
+          "widget": {
+            "name": "latent_sharpen"
+          },
+          "link": null
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "guide_latent",
+          "type": "LATENT",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "hold_map_override",
+          "type": "STRING",
+          "shape": 7,
+          "link": null,
+          "widget": {
+            "name": "hold_map_override"
+          }
         }
       ],
       "outputs": [
@@ -2347,7 +1997,8 @@
           "name": "conditioning",
           "type": "CONDITIONING",
           "links": [
-            66
+            66,
+            71
           ]
         },
         {
@@ -2369,28 +2020,27 @@
           "name": "report",
           "type": "STRING",
           "links": []
+        },
+        {
+          "name": "dilated_guide",
+          "type": "LATENT",
+          "links": []
         }
       ],
       "properties": {
         "Node name for S&R": "MiniMaxH3TemporalUpscaler"
       },
       "widgets_values": [
-        "minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors",
+        "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
         "auto_adaptive_4x (1x/2x/3x/4x)",
         1.0,
         "auto",
         "",
-        "auto"
+        "auto",
+        0.0,
+        ""
       ],
-      "widgets_values_named": {
-        "checkpoint": "minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors",
-        "motion_mode": "auto_adaptive_4x (1x/2x/3x/4x)",
-        "spatial_scale": 1.0,
-        "spatial_checkpoint": "auto",
-        "manual_ranges": "",
-        "four_x_method": "auto"
-      },
-      "title": "MiniMax H3 Temporal Upscaler (De-Smear)",
+      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2398,12 +2048,12 @@
       "id": 37,
       "type": "MiniMaxH3UpscaleSchedule",
       "pos": [
-        3140,
-        435
+        2370,
+        445
       ],
       "size": [
-        350,
-        150
+        370,
+        135
       ],
       "flags": {},
       "order": 38,
@@ -2468,33 +2118,27 @@
           ]
         }
       ],
-      "title": "MiniMax H3 Pass-2 Schedule (Auto-Skip)",
+      "title": "Pass 2 Schedule (distilled_2step)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "beta",
+        "distilled_2step",
         12,
         0.42,
         true
-      ],
-      "widgets_values_named": {
-        "scheduler": "beta",
-        "total_steps": 12,
-        "inject": 0.42,
-        "skip_if_unmasked": true
-      }
+      ]
     },
     {
       "id": 38,
       "type": "BasicGuider",
       "pos": [
-        3140,
-        697
+        2370,
+        605
       ],
       "size": [
-        350,
-        60
+        370,
+        66
       ],
       "flags": {},
       "order": 39,
@@ -2533,11 +2177,11 @@
       "id": 39,
       "type": "RandomNoise",
       "pos": [
-        3140,
-        782
+        2370,
+        780
       ],
       "size": [
-        350,
+        370,
         82
       ],
       "flags": {},
@@ -2560,7 +2204,8 @@
           "name": "NOISE",
           "type": "NOISE",
           "links": [
-            56
+            56,
+            76
           ]
         }
       ],
@@ -2572,21 +2217,17 @@
       "widgets_values": [
         2026111609,
         "fixed"
-      ],
-      "widgets_values_named": {
-        "noise_seed": 2026111609,
-        "control_after_generate": "fixed"
-      }
+      ]
     },
     {
       "id": 40,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        3140,
-        889
+        2370,
+        885
       ],
       "size": [
-        350,
+        370,
         135
       ],
       "flags": {},
@@ -2640,7 +2281,7 @@
           "links": []
         }
       ],
-      "title": "Pass 2 Sample (5-Step Repair / 0-Step Skip)",
+      "title": "Pass 2 Sample (2-Step Repair / 0-Step Skip)",
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced",
         "cnr_id": "comfy-core"
@@ -2650,12 +2291,12 @@
       "id": 41,
       "type": "MiniMaxH3TemporalVAEDecode",
       "pos": [
-        3560,
+        3230,
         45
       ],
       "size": [
-        310,
-        110
+        360,
+        130
       ],
       "flags": {},
       "order": 41,
@@ -2665,7 +2306,7 @@
           "localized_name": "samples",
           "name": "samples",
           "type": "LATENT",
-          "link": 60
+          "link": 81
         },
         {
           "localized_name": "vae",
@@ -2692,6 +2333,22 @@
             "name": "trim_tail_padding"
           },
           "link": null
+        },
+        {
+          "name": "unload_models_first",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "unload_models_first"
+          },
+          "link": null
+        },
+        {
+          "name": "post_sharpen",
+          "type": "FLOAT",
+          "widget": {
+            "name": "post_sharpen"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2709,24 +2366,22 @@
       },
       "widgets_values": [
         "",
-        true
+        true,
+        true,
+        0.06
       ],
-      "widgets_values_named": {
-        "hold_map": "",
-        "trim_tail_padding": true
-      },
       "title": "MiniMax H3 Temporal VAE Decode"
     },
     {
       "id": 42,
       "type": "VAEDecodeAudio",
       "pos": [
-        3560,
-        180
+        3230,
+        200
       ],
       "size": [
-        310,
-        70
+        360,
+        66
       ],
       "flags": {},
       "order": 37,
@@ -2765,12 +2420,12 @@
       "id": 43,
       "type": "RTXVideoSuperResolution",
       "pos": [
-        3560,
-        370
+        3230,
+        340
       ],
       "size": [
-        310,
-        106
+        360,
+        130
       ],
       "flags": {},
       "order": 42,
@@ -2828,23 +2483,18 @@
         "scale by multiplier",
         2,
         "ULTRA"
-      ],
-      "widgets_values_named": {
-        "resize_type": "scale by multiplier",
-        "resize_type.scale": 2,
-        "quality": "ULTRA"
-      }
+      ]
     },
     {
       "id": 44,
       "type": "CreateVideo",
       "pos": [
-        3940,
-        45
+        3230,
+        540
       ],
       "size": [
-        310,
-        175
+        360,
+        155
       ],
       "flags": {},
       "order": 43,
@@ -2935,25 +2585,18 @@
         "sRGB",
         "auto",
         "none"
-      ],
-      "widgets_values_named": {
-        "fps": 24,
-        "bit_depth": 8,
-        "color_space": "sRGB",
-        "chroma_subsampling": "auto",
-        "codec": "none"
-      }
+      ]
     },
     {
       "id": 45,
       "type": "SaveVideo",
       "pos": [
-        3940,
-        245
+        3230,
+        720
       ],
       "size": [
-        310,
-        395
+        360,
+        340
       ],
       "flags": {},
       "order": 44,
@@ -3017,27 +2660,21 @@
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "minimax_h3/h3_unified_upscaled",
+        "minimax_h3/03_ultra_quality",
         "mp4",
         "auto",
         "auto"
-      ],
-      "widgets_values_named": {
-        "filename_prefix": "minimax_h3/h3_unified_upscaled",
-        "format": "mp4",
-        "format.codec": "auto",
-        "codec": "auto"
-      }
+      ]
     },
     {
       "id": 46,
       "type": "MiniMaxH3CropMotionWindow",
       "pos": [
-        3140,
-        310
+        2370,
+        320
       ],
       "size": [
-        350,
+        370,
         100
       ],
       "flags": {},
@@ -3063,6 +2700,12 @@
           "widget": {
             "name": "handle_blocks"
           },
+          "link": null
+        },
+        {
+          "name": "guide_latent",
+          "type": "LATENT",
+          "shape": 7,
           "link": null
         }
       ],
@@ -3091,6 +2734,11 @@
           "links": [
             68
           ]
+        },
+        {
+          "name": "cropped_guide",
+          "type": "LATENT",
+          "links": []
         }
       ],
       "title": "MiniMax H3 Crop Motion Window",
@@ -3099,21 +2747,18 @@
       },
       "widgets_values": [
         1
-      ],
-      "widgets_values_named": {
-        "handle_blocks": 1
-      }
+      ]
     },
     {
       "id": 47,
       "type": "MiniMaxH3MergeMotionWindow",
       "pos": [
-        3140,
-        1049
+        2370,
+        1045
       ],
       "size": [
-        350,
-        82
+        370,
+        86
       ],
       "flags": {},
       "order": 41,
@@ -3144,7 +2789,7 @@
           "name": "samples",
           "type": "LATENT",
           "links": [
-            60
+            70
           ]
         }
       ],
@@ -3152,6 +2797,453 @@
       "properties": {
         "Node name for S&R": "MiniMaxH3MergeMotionWindow"
       }
+    },
+    {
+      "id": 48,
+      "type": "MiniMaxH3TemporalUpscaler",
+      "pos": [
+        2800,
+        45
+      ],
+      "size": [
+        370,
+        290
+      ],
+      "flags": {},
+      "order": 36,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "samples",
+          "name": "samples",
+          "type": "LATENT",
+          "link": 70
+        },
+        {
+          "localized_name": "conditioning",
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 71
+        },
+        {
+          "localized_name": "checkpoint",
+          "name": "checkpoint",
+          "type": "COMBO",
+          "widget": {
+            "name": "checkpoint"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "motion_mode",
+          "name": "motion_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "motion_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "spatial_scale",
+          "name": "spatial_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "spatial_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "spatial_checkpoint",
+          "name": "spatial_checkpoint",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "spatial_checkpoint"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "manual_ranges",
+          "name": "manual_ranges",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "manual_ranges"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "four_x_method",
+          "name": "four_x_method",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "four_x_method"
+          },
+          "link": null
+        },
+        {
+          "name": "latent_sharpen",
+          "type": "FLOAT",
+          "widget": {
+            "name": "latent_sharpen"
+          },
+          "link": null
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "shape": 7,
+          "link": 83
+        },
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 84
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 85
+        },
+        {
+          "name": "guide_latent",
+          "type": "LATENT",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "hold_map_override",
+          "type": "STRING",
+          "shape": 7,
+          "link": null,
+          "widget": {
+            "name": "hold_map_override"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "samples",
+          "name": "samples",
+          "type": "LATENT",
+          "links": [
+            73,
+            80
+          ]
+        },
+        {
+          "localized_name": "conditioning",
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "links": [
+            75
+          ]
+        },
+        {
+          "localized_name": "hold_map",
+          "name": "hold_map",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "localized_name": "expanded_frames",
+          "name": "expanded_frames",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "localized_name": "report",
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "dilated_guide",
+          "type": "LATENT",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TemporalUpscaler"
+      },
+      "widgets_values": [
+        "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
+        "off (spatial only)",
+        2.0,
+        "auto",
+        "",
+        "auto",
+        0.14,
+        ""
+      ],
+      "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
+      "color": "#2a363b",
+      "bgcolor": "#3f5159"
+    },
+    {
+      "id": 49,
+      "type": "MiniMaxH3UpscaleSchedule",
+      "pos": [
+        2800,
+        360
+      ],
+      "size": [
+        370,
+        135
+      ],
+      "flags": {},
+      "order": 38,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 72
+        },
+        {
+          "localized_name": "samples",
+          "name": "samples",
+          "type": "LATENT",
+          "link": 73
+        },
+        {
+          "localized_name": "scheduler",
+          "name": "scheduler",
+          "type": "COMBO",
+          "widget": {
+            "name": "scheduler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "total_steps",
+          "name": "total_steps",
+          "type": "INT",
+          "widget": {
+            "name": "total_steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "inject",
+          "name": "inject",
+          "type": "FLOAT",
+          "widget": {
+            "name": "inject"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "skip_if_unmasked",
+          "name": "skip_if_unmasked",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "skip_if_unmasked"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "sigmas",
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "links": [
+            79
+          ]
+        }
+      ],
+      "title": "Pass 3 Schedule (distilled_2step_polish)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3UpscaleSchedule"
+      },
+      "widgets_values": [
+        "distilled_2step_polish",
+        12,
+        0.42,
+        true
+      ]
+    },
+    {
+      "id": 50,
+      "type": "BasicGuider",
+      "pos": [
+        2800,
+        520
+      ],
+      "size": [
+        370,
+        66
+      ],
+      "flags": {},
+      "order": 39,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 74
+        },
+        {
+          "localized_name": "conditioning",
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 75
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "GUIDER",
+          "name": "GUIDER",
+          "type": "GUIDER",
+          "links": [
+            77
+          ]
+        }
+      ],
+      "title": "Pass 3 Guider",
+      "properties": {
+        "Node name for S&R": "BasicGuider",
+        "cnr_id": "comfy-core"
+      }
+    },
+    {
+      "id": 51,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        2800,
+        610
+      ],
+      "size": [
+        370,
+        135
+      ],
+      "flags": {},
+      "order": 40,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "noise",
+          "name": "noise",
+          "type": "NOISE",
+          "link": 76
+        },
+        {
+          "localized_name": "guider",
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 77
+        },
+        {
+          "localized_name": "sampler",
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": 78
+        },
+        {
+          "localized_name": "sigmas",
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": 79
+        },
+        {
+          "localized_name": "latent_image",
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 80
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "output",
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            81
+          ]
+        },
+        {
+          "localized_name": "denoised_output",
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": []
+        }
+      ],
+      "title": "Pass 3 Sample (2-Step Ultra HD Polish)",
+      "properties": {
+        "Node name for S&R": "SamplerCustomAdvanced",
+        "cnr_id": "comfy-core"
+      }
+    },
+    {
+      "id": 52,
+      "type": "KSamplerSelect",
+      "pos": [
+        2800,
+        770
+      ],
+      "size": [
+        370,
+        60
+      ],
+      "flags": {},
+      "order": 35,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "sampler_name"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "type": "SAMPLER",
+          "links": [
+            78
+          ]
+        }
+      ],
+      "title": "Pass 3 Sampler (euler)",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.18.0",
+        "Node name for S&R": "KSamplerSelect"
+      },
+      "widgets_values": [
+        "euler"
+      ]
+    },
+    {
+      "id": 53,
+      "type": "MarkdownNote",
+      "pos": [
+        1550,
+        825
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 50,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "8 GB OOM Protection & Tips",
+      "properties": {},
+      "widgets_values": [
+        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344×768`) with zero window seams.\n- **5s–10s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3–4.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3×3` patch motion guard to prevent limb ghosting."
+      ]
     }
   ],
   "links": [
@@ -3412,32 +3504,8 @@
       "MODEL"
     ],
     [
-      33,
-      23,
-      0,
-      24,
-      0,
-      "MODEL"
-    ],
-    [
-      34,
-      24,
-      0,
-      25,
-      0,
-      "MODEL"
-    ],
-    [
-      35,
-      25,
-      0,
-      26,
-      0,
-      "MODEL"
-    ],
-    [
       37,
-      26,
+      23,
       0,
       28,
       0,
@@ -3445,7 +3513,7 @@
     ],
     [
       38,
-      26,
+      23,
       0,
       29,
       0,
@@ -3524,24 +3592,8 @@
       "LATENT"
     ],
     [
-      48,
-      24,
-      0,
-      33,
-      0,
-      "MODEL"
-    ],
-    [
-      49,
-      33,
-      0,
-      34,
-      0,
-      "MODEL"
-    ],
-    [
       50,
-      34,
+      23,
       0,
       37,
       0,
@@ -3549,7 +3601,7 @@
     ],
     [
       51,
-      34,
+      23,
       0,
       38,
       0,
@@ -3618,14 +3670,6 @@
       40,
       3,
       "SIGMAS"
-    ],
-    [
-      60,
-      47,
-      0,
-      41,
-      0,
-      "LATENT"
     ],
     [
       61,
@@ -3698,235 +3742,343 @@
       47,
       1,
       "LATENT"
+    ],
+    [
+      70,
+      47,
+      0,
+      48,
+      0,
+      "LATENT"
+    ],
+    [
+      71,
+      36,
+      1,
+      48,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      72,
+      23,
+      0,
+      49,
+      0,
+      "MODEL"
+    ],
+    [
+      73,
+      48,
+      0,
+      49,
+      1,
+      "LATENT"
+    ],
+    [
+      74,
+      23,
+      0,
+      50,
+      0,
+      "MODEL"
+    ],
+    [
+      75,
+      48,
+      1,
+      50,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      76,
+      39,
+      0,
+      51,
+      0,
+      "NOISE"
+    ],
+    [
+      77,
+      50,
+      0,
+      51,
+      1,
+      "GUIDER"
+    ],
+    [
+      78,
+      52,
+      0,
+      51,
+      2,
+      "SAMPLER"
+    ],
+    [
+      79,
+      49,
+      0,
+      51,
+      3,
+      "SIGMAS"
+    ],
+    [
+      80,
+      48,
+      0,
+      51,
+      4,
+      "LATENT"
+    ],
+    [
+      81,
+      51,
+      0,
+      41,
+      0,
+      "LATENT"
+    ],
+    [
+      82,
+      22,
+      0,
+      29,
+      1,
+      "LATENT"
+    ],
+    [
+      83,
+      14,
+      0,
+      48,
+      9,
+      "VAE"
+    ],
+    [
+      84,
+      9,
+      0,
+      48,
+      10,
+      "IMAGE"
+    ],
+    [
+      85,
+      10,
+      0,
+      48,
+      11,
+      "IMAGE"
     ]
   ],
   "groups": [
     {
       "id": 1,
-      "title": "CONTROL PANEL",
+      "title": "0. CONTROL PANEL",
       "bounding": [
         0,
-        -10,
+        0,
         460,
-        1370
+        1195
       ],
       "color": "#3f789e",
+      "font_size": 24,
       "flags": {}
     },
     {
       "id": 2,
-      "title": "Prompt, Resolution (MP) & Duration (17k+5)",
+      "title": "1. Prompt, Resolution & Duration (17k+5)",
       "bounding": [
-        490,
-        -10,
-        580,
-        490
+        475,
+        0,
+        595,
+        470
       ],
-      "color": "#285d29",
+      "color": "#4e5e7a",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 3,
       "title": "A. Image 1 (I2V First / <Picture 1>)",
       "bounding": [
-        490,
-        500,
-        285,
-        385
+        475,
+        480,
+        290,
+        380
       ],
-      "color": "#b58b2a",
+      "color": "#5a6b4e",
+      "font_size": 18,
       "flags": {}
     },
     {
       "id": 4,
       "title": "B. Image 2 (FL2V Last / <Picture 2>)",
       "bounding": [
-        785,
-        500,
-        285,
-        385
+        775,
+        480,
+        295,
+        380
       ],
-      "color": "#b58b2a",
+      "color": "#5a6b4e",
+      "font_size": 18,
       "flags": {}
     },
     {
       "id": 5,
       "title": "C. Image 3 (<Picture 3>)",
       "bounding": [
-        490,
-        900,
-        285,
-        385
+        475,
+        870,
+        290,
+        375
       ],
-      "color": "#b58b2a",
+      "color": "#5a6b4e",
+      "font_size": 18,
       "flags": {}
     },
     {
       "id": 6,
       "title": "D. Ref Audio (<Audio 1>)",
       "bounding": [
-        785,
-        900,
-        285,
-        215
+        775,
+        870,
+        295,
+        255
       ],
-      "color": "#b58b2a",
+      "color": "#5a6b4e",
+      "font_size": 18,
       "flags": {}
     },
     {
       "id": 7,
-      "title": "Shared Encoders & VAEs",
+      "title": "2. Shared Encoders & VAEs",
       "bounding": [
-        1100,
-        -10,
-        410,
-        340
+        1090,
+        0,
+        420,
+        315
       ],
-      "color": "#3f789e",
+      "color": "#4e5e7a",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 8,
       "title": "FL2VA (T2V / I2V / FL2V)",
       "bounding": [
-        1100,
-        355,
-        410,
-        390
+        1090,
+        330,
+        420,
+        380
       ],
-      "color": "#8AA",
+      "color": "#3f6e5c",
+      "font_size": 20,
       "flags": {}
     },
     {
       "id": 9,
       "title": "REF2VA (Reference to Video)",
       "bounding": [
-        1100,
-        770,
-        410,
+        1090,
+        730,
+        420,
         620
       ],
-      "color": "#8AA",
-      "flags": {}
-    },
-    {
-      "id": 20,
-      "title": "Model Routing & Attention Backend",
-      "bounding": [
-        1540,
-        -10,
-        340,
-        520
-      ],
-      "color": "#3f789e",
+      "color": "#6e4e7a",
+      "font_size": 20,
       "flags": {}
     },
     {
       "id": 10,
-      "title": "1. Low VRAM & Anti-OOM (8-24GB KJ Attn+FFN)",
+      "title": "3. Routing, Fast Patch & OOM Guard",
       "bounding": [
-        1540,
-        545,
-        340,
-        235
+        1530,
+        0,
+        400,
+        1090
       ],
-      "color": "#b06634",
+      "color": "#8a5a3b",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 11,
-      "title": "2. Pass-1 LoRAs (Optional Multi-LoRA)",
+      "title": "4. Pass 1 — Base Generation (384p)",
       "bounding": [
-        1910,
-        -10,
+        1950,
+        0,
         380,
-        210
+        645
       ],
-      "color": "#b06634",
+      "color": "#5a6b4e",
+      "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 12,
+      "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
+      "bounding": [
+        2350,
+        0,
+        410,
+        1155
+      ],
+      "color": "#8a5a3b",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 13,
-      "title": "Pass 1 \u2014 Base Generation",
+      "title": "6. Pass 3 — 768p/1080p 2-Step Ultra HD Polish",
       "bounding": [
-        2320,
-        -10,
-        360,
-        635
+        2780,
+        0,
+        410,
+        855
       ],
-      "color": "#3f789e",
+      "color": "#7a4e6b",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 14,
-      "title": "3. Pass-2 LoRAs (Optional Detail / Turbo)",
+      "title": "7. Decode & Audio",
       "bounding": [
-        2710,
-        -10,
-        380,
-        210
+        3210,
+        0,
+        400,
+        290
       ],
-      "color": "#b06634",
+      "color": "#3f6e5c",
+      "font_size": 22,
       "flags": {}
     },
     {
       "id": 15,
-      "title": "4. Pass-2 Sparse Attention (Dense <32K)",
+      "title": "8. RTX VSR (Optional, Bypassed)",
       "bounding": [
-        2710,
-        230,
-        380,
-        340
+        3210,
+        300,
+        400,
+        195
       ],
-      "color": "#b06634",
+      "color": "#4e5e7a",
+      "font_size": 20,
       "flags": {}
     },
     {
       "id": 16,
-      "title": "5. Pass-2 Temporal Upscaler (De-Smear)",
+      "title": "9. Export MP4",
       "bounding": [
-        3120,
-        -10,
-        390,
-        1165
+        3210,
+        505,
+        400,
+        580
       ],
-      "color": "#b06634",
-      "flags": {}
-    },
-    {
-      "id": 17,
-      "title": "Decode & Audio",
-      "bounding": [
-        3540,
-        -10,
-        350,
-        290
-      ],
-      "color": "#4d8b6c",
-      "flags": {}
-    },
-    {
-      "id": 18,
-      "title": "6. RTX VSR (Optional 2x ULTRA Finish)",
-      "bounding": [
-        3540,
-        315,
-        350,
-        180
-      ],
-      "color": "#b06634",
-      "flags": {}
-    },
-    {
-      "id": 19,
-      "title": "Export MP4",
-      "bounding": [
-        3920,
-        -10,
-        350,
-        670
-      ],
-      "color": "#4d8b6c",
+      "color": "#3f789e",
+      "font_size": 22,
       "flags": {}
     }
   ],

@@ -1,100 +1,125 @@
-# MiniMax H3 Temporal Upscaler (De-Smear / De-Rope)
+# MiniMax H3 Temporal Upscaler (De-Smear / De-Rope) · v2.0
 
-A standalone ComfyUI node pack and fine-tuned native `4x` temporal latent upscaler for **MiniMax H3**.
+A standalone ComfyUI node pack and fine-tuned native **`4x` temporal latent upscaler (V2)** for **MiniMax H3**.
 
-MiniMax H3 compresses video `4x` temporally inside its 3D VAE, which often causes fast-moving weapons, limbs, and rapid action to smear or rope into multiple ghost trails. This pack fixes that directly in latent space without a slow pixel-space roundtrip. It automatically detects fast-motion 17-frame blocks, expands only those blocks at `2x`, `3x`, or single-pass native `4x`, runs a short 4–5 step Pass-2 refinement, and recovers crisp real-time frames with lip-sync-locked Pass-1 audio.
+MiniMax H3's 3D video VAE compresses video `4x` in time, which causes fast limbs, weapons, flips, and camera whip-pans to smear or rope into ghost trails. This pack fixes that **directly in latent space**—no slow pixel-space roundtrip—while keeping static regions sharp and Pass-1 stereo audio lip-sync locked.
 
-## Examples
+---
 
-### Fast 2D Anime Sword Slash (Adaptive Native `4x`)
+## Video & Visual Demos
+
+Click any looping preview to inspect the full-resolution still, or download the MP4 with audio.
+
+### 1. Fast 2D Anime Sword Slash & Somersault *(Adaptive `1x / 2x / 3x` + Spatial)*
+
+[![Looping 2D anime katana slash comparison](demos/anime-courtyard-v21-preview.webp)](demos/anime-courtyard-v21.jpg)
+
+[Watch / Download MP4 with audio](demos/anime-courtyard-v21.mp4?raw=1) · [Full-res still](demos/anime-courtyard-v21.jpg)
+
+### 2. Live-Action Parkour Vault & Flip *(Source vs `1.0x` De-Smear vs `1.5x` Spatial)*
+
+[![Looping live-action parkour comparison](demos/parkour-live-v21-preview.webp)](demos/parkour-live-v21.jpg)
+
+[Watch / Download MP4 with audio](demos/parkour-live-v21.mp4?raw=1) · [Full-res still](demos/parkour-live-v21.jpg)
+
+### 3. Native Single-Pass `4x` Anime Slash & Close-Up Weapon Draw
 
 ![Anime slash comparison](assets/example_anime_slash.jpg)
 
-Base MiniMax H3 smears the fast slash and face across `f45–f49`, and the stock `v2` temporal upscaler melts the torso and face under `2x2` cascading. Our fine-tuned V1 temporal upscaler runs native single-pass `4x` and restores sharp katana arcs, facial detail, and clothing folds.
-
-### Close-Up High-Speed Weapon Draw
-
 ![Close-up sword draw comparison](assets/example_closeup_draw.jpg)
-
-Base MiniMax H3 loses facial detail and blurs the blade on `f111–f112`, and stock `v2` leaves a white smear patch across the sword. Our V1 temporal upscaler recovers clean facial features and crisp metallic reflections.
-
-### Live-Action Spinning Kick
 
 ![Live-action spinning kick comparison](assets/example_live_action.jpg)
 
-Our V1 temporal upscaler removes kicking-leg and torso blur across live-action motion (`f22`, `f28`, `f36`) while preserving static dojo backgrounds cleanly.
+*(More side-by-side MP4 comparisons are available in [`demos/`](demos/README.md).)*
 
-## What It Does
+---
 
-- **Fixes smearing and roping in latent space** Replaces pixel-space frame-hold deroping while keeping untouched static regions sharp and unchanged.
-- **Adaptive `1x / 2x / 3x / 4x` motion detection** Scores every 17-frame H3 block directly in latent space without a Pass-1 VAE decode. Calm clips stay `1x` and skip Pass 2 automatically in `0` steps.
-- **Native single-pass `4x`** Uses the fine-tuned V1 checkpoint (`native_4x="1"`) to expand extreme bursts in one clean pass instead of blurry `2x -> 2x` cascading.
-- **Fast burst cropping** Automatically crops localized motion bursts (plus 17-frame anchor handles) so Pass 2 runs `2x–4x` faster and stays dense on 8 GB GPUs.
-- **Optional `1.25x–2.0x` spatial upscaling** Supports decoupled spatial upscaling using the official MiniMax H3 3D spatial upscaler (or joint spatial+temporal upscaling with the temporal checkpoint).
-- **Zero third-party node dependencies** Works directly on ComfyUI core (`comfy_api.latest`).
+## How Temporal Upscaling Works (In Plain English)
+
+1. **Detect fast motion in latent space:** Every 17-frame block is scored directly from the Pass-1 latent (zero VAE decode). Calm blocks stay `1x`, moderate motion gets `2x`, fast action gets `3x`, and extreme bursts (swords, flips, kicks) get native single-pass `4x`.
+2. **Slow down only the fast bursts:** The fine-tuned **V2 Temporal Upscaler (`DeGhostTemporalBridge`)** expands just the high-motion blocks in ~3–5 seconds and stretches Pass-1 audio onto the same timeline so lip-sync stays locked.
+3. **Crop & repair in 2 steps:** `MiniMax H3 Crop Motion Window` slices out only the active motion burst (+1 untouched 17-frame anchor block on each side). Pass 2 runs just **2 steps** on that burst and merges it cleanly back into the full clip. Calm clips skip Pass 2 automatically in `0` steps.
+4. **Optional Pass-3 HD Spatial Polish (`768p` / `1080p`):** Decoupled `LBH 3D` `2x` spatial upscaling upgrades `672×384` to crisp `1344×768` (or `1920×1088` at `2.85x`) and automatically re-encodes I2V/FL2V `first_frame` / `last_frame` images at true target resolution (`+4 dB` facial & text fidelity).
+5. **Exact real-time decode:** `MiniMax H3 Temporal VAE Decode` unloads the DiT first for fast VRAM-resident `Sol-H3-VAE` decoding, uses `hold_map` to recover your exact original 24 fps frames, and muxes the untouched Pass-1 stereo audio.
+
+---
+
+## Included Workflows (Pick One)
+
+All three workflows live in [`workflows/`](workflows/):
+
+| Workflow | Best For | Dependencies | Speed (3s `768p`, RTX 4060 8 GB) |
+| --- | --- | --- | --- |
+| **`01_Temporal_Upscaler_Example.json`** | Learning how every temporal node works (2-pass `384p` de-smear with inline notes) | **ComfyUI Core v0.48+ only** | `~90–105s` |
+| **`02_MiniMax_H3_Unified_Production.json`** | Daily-driver **T2V / I2V / FL2V / Ref2V** 3-pass `768p` HD with full 8 GB OOM protection (`1-step` Pass 3) | Core + `ComfyUI-GGUF` + `rgthree` *(optional RTX VSR)* | `~145–170s` |
+| **`03_MiniMax_H3_Ultra_Quality.json`** | Maximum photoreal & anime fidelity (`2-step` Pass 3 `[0.65, 0.32, 0.0]`, true full-res I2V/FL2V anchors, `720p` Multi-Ref, `1080p` ready) | Core + `ComfyUI-GGUF` + `rgthree` *(optional RTX VSR)* | `~185–240s` |
+
+### Key Pipeline Features (v2.0)
+
+- **V2 Native `4x` Checkpoint (`DeGhostTemporalBridge`)**: Single-pass `4x` temporal expansion with multi-dilation de-ghosting, cleaner `1x` static preservation, and less face/torso melting than V1 or `2x2` cascading.
+- **Spatial-Patch Guarded Diffusion Cache (`balanced`)**: Skips all 50 DiT blocks in CPU RAM (`0 GB` VRAM, `0` graph breaks) on safe middle steps (`9/12` NFEs on `beta 12`, `-24%` Pass-1 time) while using a `3×3` spatial-patch max-L1 guard so fast limbs and weapons never ghost.
+- **True Full-Res I2V / FL2V Keyframe Anchoring**: Wire your full-res `first_frame` / `last_frame` + `vae` into Pass 3's `MiniMax H3 Temporal Upscaler` to anchor `768p`/`1080p` directly to your crisp source photo (`+3.9 to +4.5 dB` PSNR across the entire clip).
+- **Synchronized Latent Guide Dilation**: Pass any guide video/AV latent into `guide_latent` (or share a `hold_map_override` across branches) to dilate it on the **exact same `hold_map` and `spatial_scale`** as your generation. Multi-frame `MiniMaxH3AddGuide` clips and full-length `Ref2V` video guides are also dilated automatically, and `MiniMaxH3CropMotionWindow` crops `guide_latent` onto the exact same motion window.
+- **Automatic 8 GB VRAM OOM Guard (`5s–10s` & `1080p` safe)**: Chunked SwiGLU MLP + sparse attention keep up to **`68K` tokens** (`~226f` dilated at `1344×768`) single-pass with zero seams, automatically engaging optimal minimal-overlap **`46K` `MiniMaxH3ContextWindows`** and chunked `Sol-H3-VAE` decoding only when clips exceed GPU budget.
+
+---
 
 ## Installation
 
-1. Clone this repository into `ComfyUI/custom_nodes/`:
-
+1. **Install the node pack** into `ComfyUI/custom_nodes/`:
    ```bash
    cd ComfyUI/custom_nodes
    git clone https://github.com/HyRo34/Minimax-H3-Temporal-Latent-Upscaler.git
    ```
-
-2. Download **`minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors`** from [BobMcoy/MinimaxH3_Temporal_Upscaler4x](https://huggingface.co/BobMcoy/MinimaxH3_Temporal_Upscaler4x) and place it in:
-
+2. **Download the V2 temporal upscaler** from [BobMcoy/MinimaxH3_Temporal_Upscaler4x](https://huggingface.co/BobMcoy/MinimaxH3_Temporal_Upscaler4x) and save it to:
    ```text
-   ComfyUI/models/h3_temporal_models/minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors
+   ComfyUI/models/h3_temporal_models/minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors
    ```
-
-3. *(Optional, for `1.25x–2.0x` spatial upscaling)* Place `minimax_h3_latent_upscaler_3d_fp16.safetensors` in:
-
+3. *(Recommended for `768p`/`1080p` spatial upscaling)* Place the **LBH 3D Spatial Upscaler** (`minimax_h3_latent_upscaler_3d_fp16.safetensors`) from [LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) in:
    ```text
    ComfyUI/models/latent_upscale_models/
    ```
+4. *(Recommended fast VAE)* Place `minimax_h3_sol_vae_int8_convrot.safetensors` (`Sol-H3-VAE`, native in ComfyUI v0.48+) in `ComfyUI/models/vae/` — or switch `VAELoader` to `minimax_h3_video_vae_fp8mix.safetensors`.
+5. Restart ComfyUI and load one of the three workflows from `workflows/`.
 
-4. Restart ComfyUI and load one of the included workflows from `workflows/`.
+---
 
-## Included Workflows
+## Quick Tuning Guide
 
-- **`workflows/MiniMax_H3_Temporal_Upscaler_Native.json`** Clean, minimal workflow built with **100% ComfyUI core nodes + this pack** (zero third-party node packs required). Best starting point.
-- **`workflows/MiniMax_H3_Unified_Production.json`** All-in-one **T2V / I2V / FL2V / Ref2V** production workflow with a left-side toggle control panel, optional multi-LoRA stacks, optional low-VRAM chunking, and optional RTX VSR `2x` finish (uses optional nodes from `ComfyUI-GGUF`, `ComfyUI-KJNodes`, and `rgthree-comfy`).
+- **Fast Draft Mode:** Set Pass-3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps), or switch Pass 1 to `dmad_6step` + `MiniMax H3 DMAD Re-Noise Sampler` (`~47s` Pass 1).
+- **1080p (`1920×1088`):** Set Pass-3 `spatial_scale = 2.85` in `03_MiniMax_H3_Ultra_Quality.json` (`auto_oom_guard` handles 8 GB VRAM automatically).
+- **Fast Camera Pans:** Switch Pass-2 `motion_mode` from `auto_adaptive_4x` to `full_4x` or `auto_4x`.
+- **Latent Guides / Control / Character Swap:** Connect your guide latent to `MiniMax H3 Temporal Upscaler` → `guide_latent` (and wire `dilated_guide` into `MiniMax H3 Crop Motion Window` → `guide_latent` if cropping Pass 2). Multi-frame `MiniMaxH3AddGuide` clips inside `conditioning` are automatically dilated and cropped to match.
+- **LoRAs on INT8 ConvRot models:** Load LoRAs through `MiniMax H3 Fast Patch` (`bypass_lora` / `pass2_refiner_lora`) instead of standard `LoraLoaderModelOnly` to avoid per-step INT8 weight dequantization overhead.
 
-## How to Use It
+---
 
-1. Connect your Pass-1 MiniMax H3 latent and conditioning into **`MiniMax H3 Temporal Upscaler (De-Smear)`**.
-2. Leave the defaults as-is for most clips:
-   - `checkpoint` = `minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors`
-   - `motion_mode` = `auto_adaptive_4x (1x/2x/3x/4x)`
-   - `spatial_scale` = `1.0` (or `1.5` / `2.0` to also upscale resolution)
-   - `spatial_checkpoint` = `auto`
-   - `four_x_method` = `auto`
-3. Run Pass 2 through **`MiniMax H3 Crop Motion Window`** -> **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** -> `SamplerCustomAdvanced` -> **`MiniMax H3 Merge Motion Window`** -> **`MiniMax H3 Temporal VAE Decode`**.
-4. Recommended Pass-2 sampler settings:
-   - **Sampler:** `res_multistep`
-   - **Scheduler:** `beta`, `total_steps = 12`, **`inject = 0.30–0.42`** (default `0.42` runs 5 steps from `sigma = 0.883`)
-   - **Pass-2 `BlockSparseAttention`:** `min_tokens = 32768`, `tau = 1.0`, `start_percent = 0.68`, `end_percent = 0.90`, `dense_blocks = "0-2,47-49"`, `extra_tokens = 256`, `sink_conditioning = "exact_kv_and_rows"`
+## Node Reference (`MiniMax H3/Temporal Upscaler`)
 
-### Quick Tips
-
-- **Fast full-frame camera pans** Because the adaptive detector measures foreground motion relative to the frame median, fast camera pans can stay at `2x`. Switch `motion_mode` to `full_4x` or `auto_4x` if a fast pan still smears.
-- **Tuning Pass-2 strength (`inject`)** Stay in `0.30–0.42`. Going at or below `0.17` can leave faint color ghosting on fast metallic 3D scenes, while going above `0.55` allows more drift from your Pass-1 motion.
-- **Manual frame ranges or threshold overrides** Set `motion_mode = manual` and enter ranges such as `4x:17-51` in `manual_ranges`, or pass custom adaptive thresholds such as `0.45,0.65,0.82`.
-
-## Nodes (`MiniMax H3/Temporal Upscaler`)
-
-| Node | Purpose |
+| Node | What It Does |
 | --- | --- |
-| **`MiniMax H3 Temporal Upscaler (De-Smear)`** | Detects hot 17-frame blocks, applies adaptive `1x/2x/3x/4x` temporal upscaling + optional spatial upscaling, and stretches Pass-1 audio. |
-| **`MiniMax H3 Crop Motion Window`** | Crops localized `1.0x` motion bursts plus anchor handles for `2x–4x` faster dense Pass 2. |
-| **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** | Slices the Pass-2 sigma tail and returns `0` steps when a clip is calm (`1x`). |
-| **`MiniMax H3 Merge Motion Window`** | Merges repaired burst tokens back into the full latent while keeping untouched handles and Pass-1 audio intact. |
-| **`MiniMax H3 Temporal VAE Decode`** | Decodes video latents on the exact hold-map frame clock and skips trailing pad chunks. |
+| **`MiniMax H3 Fast Patch (Shared Pass 1 & 2)`** | Single shared `MODEL` wire for Pass 1, 2, and 3 (0s reload), Chunked SwiGLU MLP, Comfy Kitchen + Spark/Sol/SLA attention, Bypass LoRA + Pass-2 gating, `3×3` spatial-patch Diffusion Cache, and 8 GB Auto-OOM Guard. |
+| **`MiniMax H3 Temporal Upscaler (De-Smear)`** | Latent motion detector (`1x/2x/3x/4x`), native V2 temporal + optional `1.25x–3.0x` spatial upscaler, full-res I2V/FL2V keyframe re-anchoring, norm-preserving `latent_sharpen`, and synced `guide_latent` / `hold_map_override` dilation. |
+| **`MiniMax H3 Crop Motion Window`** | Crops localized `1.0x` motion bursts (+17f anchor handles) and slices conditioning + optional `guide_latent` onto the exact same window. |
+| **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** | Schedules for Pass 1 (`beta`, `dmad_6step/5step/4step`), Pass 2 (`distilled_2step`, `distilled_1step_desmear`), and Pass 3 (`distilled_2step_polish`, `distilled_1step_polish`), auto-skipping calm/unmasked clips in `0` steps. |
+| **`MiniMax H3 DMAD Re-Noise Sampler`** | Stochastic `x0` re-noise sampler matching DMAD/DMD2 training (used in Pass 2 de-smear and fast draft Pass 1). |
+| **`MiniMax H3 Merge Motion Window`** | Stitches repaired Pass-2 burst tokens back into the full latent while preserving untouched frames and Pass-1 audio verbatim. |
+| **`MiniMax H3 Temporal VAE Decode`** | Unloads DiT models first, decodes `Sol-H3-VAE` single-pass up to `65t` (auto-chunked on `10s+`), applies optional gentle `post_sharpen`, and recovers exact 24 fps frames on `hold_map`. |
 
-## Credits
+---
 
-The fine-tuned temporal upscaler model builds on:
-- MiniMax (MiniMax H3 architecture and 3D VAE)
-- [George0667/MiniMax_Temporal_Upscaler](https://huggingface.co/George0667/MiniMax_Temporal_Upscaler)
-- [LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler)
+## Credits & Licensing
+
+This project builds on work from the MiniMax H3 and Banodoco open-source community:
+
+- **MiniMax** — [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) audio-video DiT architecture and 3D VAE.
+- **George0667** — [MiniMax_Temporal_Upscaler](https://huggingface.co/George0667/MiniMax_Temporal_Upscaler) base temporal v2 checkpoint (`CC BY-NC 4.0`) that V1 and V2 fine-tunes build upon.
+- **LBH-123-AI** — [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) & [Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) 3D spatial latent upscaler architecture & weights ([MIT license](LICENSES/LBH-MIT.txt)).
+- **MATLOWAI** — [ComfyUI-MAINodes](https://github.com/matlowai/ComfyUI-MAINodes) (Motion Lab, De-RoPE concept, timeline & frame-hold recovery).
+- **silveroxides (S1LV3RC01N)** — [ComfyUI-UtilsCollection](https://github.com/silveroxides/ComfyUI-UtilsCollection), `convert_to_quant` (`int8_convrot`), DMAD Re-Noise & Sigma-Phase Diffusion Cache concepts.
+- **OliviaRossi** — [Minimax-H3-Hybrid-DMAD-PDMD](https://huggingface.co/OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD) hybrid distilled checkpoint used in the default workflows.
+- **Comfy-Org** — Native MiniMax H3 core integration, `comfy_aimdo` Dynamic VRAM, `comfy-kitchen`, `BlockSparseAttention` (`Spark-Attn` / `Sol-Attn`), `MiniMaxH3ContextWindows`, and `Sol-H3-VAE` packaging.
+- **Kijai**, **DeepBeepMeep**, **city96** (`ComfyUI-GGUF`), **rgthree** (`rgthree-comfy`), **Mamad8**, **ncrzy**, **Saganaki22**, **duckyshell**, **Alex240z**, and **NVIDIA** (`RTX Video Super Resolution`) for ecosystem nodes, VAEs, quantizations, and benchmarks.
+- **TK_999** and the **Banodoco** Discord community for testing, ideas, and feedback.
+
+The adapted LBH backbone code is covered by the [LBH MIT License](LICENSES/LBH-MIT.txt). Third-party model weights are distributed by their respective authors under their own licenses.
