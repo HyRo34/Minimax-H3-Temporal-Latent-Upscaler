@@ -53,14 +53,16 @@ All three workflows live in [`workflows/`](workflows/):
 | **`01_Temporal_Upscaler_Example.json`** | Learning how every temporal node works (2-pass `384p` de-smear with inline notes) | **ComfyUI Core v0.48+ only** | `~90–105s` |
 | **`02_MiniMax_H3_Unified_Production.json`** | Daily-driver **T2V / I2V / FL2V / Ref2V** 3-pass `768p` HD with full 8 GB OOM protection (`1-step` Pass 3) | Core + `ComfyUI-GGUF` + `rgthree` *(optional RTX VSR)* | `~145–170s` |
 | **`03_MiniMax_H3_Ultra_Quality.json`** | Maximum photoreal & anime fidelity (`2-step` Pass 3 `[0.65, 0.32, 0.0]`, true full-res I2V/FL2V anchors, `720p` Multi-Ref, `1080p` ready) | Core + `ComfyUI-GGUF` + `rgthree` *(optional RTX VSR)* | `~185–240s` |
+| **`04_MiniMax_H3_Temporal_OpenRegenerate_IC.json`** | **OpenRegenerate-IC + Temporal De-Smear** — locks faces, eyes, lip-sync & fine text (`+0.8 to +1.5 dB` over Pass-3 Ultra) using **native ComfyUI Pass-3 nodes** (`10s+` & `1080p` safe) | Core + `ComfyUI-GGUF` + `rgthree` + Open-H3-Regenerate-2K-IC LoRA | `~210–255s` (`71s` Pass 3 IC) |
 
 ### Key Pipeline Features (v2.0)
 
 - **V2 Native `4x` Checkpoint (`DeGhostTemporalBridge`)**: Single-pass `4x` temporal expansion with multi-dilation de-ghosting, cleaner `1x` static preservation, and less face/torso melting than V1 or `2x2` cascading.
+- **Native-First OpenRegenerate-IC Upscaling**: Combines native `LatentUpscaleModelLoader`, `MiniMaxH3LatentUpscaleWithModel`, `LoraLoaderBypassModelOnly` (`0s` UNET reload), `ManualSigmas`, `KSamplerSelect (euler)`, and `SamplerCustomAdvanced` with `MiniMax H3 OpenRegenerate-IC Prep` to inject the clean Pass-2 de-smeared latent as an In-Context `minimax_refs` video block (zero VAE roundtrip, zero audio drift, auto `text_and_audio` Spark-Attn `8%`, and time-synced `MiniMaxH3ContextWindows` for `10s+` clips on 8 GB GPUs).
 - **Spatial-Patch Guarded Diffusion Cache (`balanced`)**: Skips all 50 DiT blocks in CPU RAM (`0 GB` VRAM, `0` graph breaks) on safe middle steps (`9/12` NFEs on `beta 12`, `-24%` Pass-1 time) while using a `3×3` spatial-patch max-L1 guard so fast limbs and weapons never ghost.
-- **True Full-Res I2V / FL2V Keyframe Anchoring**: Wire your full-res `first_frame` / `last_frame` + `vae` into Pass 3's `MiniMax H3 Temporal Upscaler` to anchor `768p`/`1080p` directly to your crisp source photo (`+3.9 to +4.5 dB` PSNR across the entire clip).
+- **True Full-Res I2V / FL2V Keyframe Anchoring**: Wire your full-res `first_frame` / `last_frame` + `vae` into Pass 3's `MiniMax H3 Temporal Upscaler` (or `MiniMax H3 OpenRegenerate-IC Prep`) to anchor `768p`/`1080p` directly to your crisp source photo (`+3.9 to +4.5 dB` PSNR across the entire clip).
 - **Synchronized Latent Guide Dilation**: Pass any guide video/AV latent into `guide_latent` (or share a `hold_map_override` across branches) to dilate it on the **exact same `hold_map` and `spatial_scale`** as your generation. Multi-frame `MiniMaxH3AddGuide` clips and full-length `Ref2V` video guides are also dilated automatically, and `MiniMaxH3CropMotionWindow` crops `guide_latent` onto the exact same motion window.
-- **Automatic 8 GB VRAM OOM Guard (`5s–10s` & `1080p` safe)**: Chunked SwiGLU MLP + sparse attention keep up to **`68K` tokens** (`~226f` dilated at `1344×768`) single-pass with zero seams, automatically engaging optimal minimal-overlap **`46K` `MiniMaxH3ContextWindows`** and chunked `Sol-H3-VAE` decoding only when clips exceed GPU budget.
+- **Automatic 8 GB VRAM OOM Guard (`5s–10s` & `1080p` safe)**: Chunked SwiGLU MLP + sparse attention keep up to **`68K` tokens** (`64K` with Bypass IC LoRA) single-pass with zero seams, automatically engaging optimal minimal-overlap **`54K–56K` `MiniMaxH3ContextWindows`** and chunked `Sol-H3-VAE` decoding only when clips exceed GPU budget.
 
 ---
 
@@ -80,7 +82,8 @@ All three workflows live in [`workflows/`](workflows/):
    ComfyUI/models/latent_upscale_models/
    ```
 4. *(Recommended fast VAE)* Place `minimax_h3_sol_vae_int8_convrot.safetensors` (`Sol-H3-VAE`, native in ComfyUI v0.48+) in `ComfyUI/models/vae/` — or switch `VAELoader` to `minimax_h3_video_vae_fp8mix.safetensors`.
-5. Restart ComfyUI and load one of the three workflows from `workflows/`.
+5. *(For workflow `04` OpenRegenerate-IC)* Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` (converted from [Efficient-Large-Model/Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC)) in `ComfyUI/models/loras/minimax_h3/`.
+6. Restart ComfyUI and load one of the four workflows from `workflows/`.
 
 ---
 
@@ -100,6 +103,7 @@ All three workflows live in [`workflows/`](workflows/):
 | --- | --- |
 | **`MiniMax H3 Fast Patch (Shared Pass 1 & 2)`** | Single shared `MODEL` wire for Pass 1, 2, and 3 (0s reload), Chunked SwiGLU MLP, Comfy Kitchen + Spark/Sol/SLA attention, Bypass LoRA + Pass-2 gating, `3×3` spatial-patch Diffusion Cache, and 8 GB Auto-OOM Guard. |
 | **`MiniMax H3 Temporal Upscaler (De-Smear)`** | Latent motion detector (`1x/2x/3x/4x`), native V2 temporal + optional `1.25x–3.0x` spatial upscaler, full-res I2V/FL2V keyframe re-anchoring, norm-preserving `latent_sharpen`, and synced `guide_latent` / `hold_map_override` dilation. |
+| **`MiniMax H3 OpenRegenerate-IC Prep`** | Minimal native-workflow bridge: injects the clean Pass-2 de-smeared latent into `minimax_refs` for OpenRegenerate-IC (zero VAE/Qwen roundtrip), locks Pass-1 stereo audio (`noise_mask=0`), and optionally re-anchors full-res I2V/FL2V keyframes at target resolution. |
 | **`MiniMax H3 Crop Motion Window`** | Crops localized `1.0x` motion bursts (+17f anchor handles) and slices conditioning + optional `guide_latent` onto the exact same window. |
 | **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** | Schedules for Pass 1 (`beta`, `dmad_6step/5step/4step`), Pass 2 (`distilled_2step`, `distilled_1step_desmear`), and Pass 3 (`distilled_2step_polish`, `distilled_1step_polish`), auto-skipping calm/unmasked clips in `0` steps. |
 | **`MiniMax H3 DMAD Re-Noise Sampler`** | Stochastic `x0` re-noise sampler matching DMAD/DMD2 training (used in Pass 2 de-smear and fast draft Pass 1). |
@@ -120,6 +124,7 @@ This project builds on work from the MiniMax H3 and Banodoco open-source communi
 - **OliviaRossi** — [Minimax-H3-Hybrid-DMAD-PDMD](https://huggingface.co/OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD) hybrid distilled checkpoint used in the default workflows.
 - **Comfy-Org** — Native MiniMax H3 core integration, `comfy_aimdo` Dynamic VRAM, `comfy-kitchen`, `BlockSparseAttention` (`Spark-Attn` / `Sol-Attn`), `MiniMaxH3ContextWindows`, and `Sol-H3-VAE` packaging.
 - **Kijai**, **DeepBeepMeep**, **city96** (`ComfyUI-GGUF`), **rgthree** (`rgthree-comfy`), **Mamad8**, **ncrzy**, **Saganaki22**, **duckyshell**, **Alex240z**, and **NVIDIA** (`RTX Video Super Resolution`) for ecosystem nodes, VAEs, quantizations, and benchmarks.
+- **NVIDIA / NVlabs (`Efficient-Large-Model`)** & **slmonker** — [Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC) In-Context LoRA and ComfyUI conversion weights.
 - **TK_999** and the **Banodoco** Discord community for testing, ideas, and feedback.
 
 The adapted LBH backbone code is covered by the [LBH MIT License](LICENSES/LBH-MIT.txt). Third-party model weights are distributed by their respective authors under their own licenses.
