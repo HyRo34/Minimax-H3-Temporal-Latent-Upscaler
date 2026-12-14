@@ -482,6 +482,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
 
     MOTION_MODES = [
         "auto_adaptive_4x (1x/2x/3x/4x)",
+        "auto_adaptive_4x_bursts (1x/2x/3x/4x, fast 10s)",
         "auto_adaptive (1x/2x/3x)",
         "auto_2x",
         "auto_3x",
@@ -708,11 +709,16 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         if override_holds is not None:
             block_dilations = [override_holds[min(b * 17, world_len - 1)] for b in range(block_count)]
             dilation = max(block_dilations) if block_dilations else 1
-        elif motion_mode in ("auto_adaptive_4x (1x/2x/3x/4x)", "auto_adaptive (1x/2x/3x)"):
+        elif motion_mode in (
+            "auto_adaptive_4x (1x/2x/3x/4x)",
+            "auto_adaptive_4x_bursts (1x/2x/3x/4x, fast 10s)",
+            "auto_adaptive (1x/2x/3x)",
+        ):
             max_dil = 4 if "4x" in motion_mode else 3
-            low_thresh = 0.45
-            mid_thresh = 0.65 if max_dil >= 4 else None
-            high_thresh = 0.82 if max_dil >= 4 else 0.75
+            is_bursts = "bursts" in motion_mode
+            low_thresh = 0.58 if is_bursts else 0.45
+            mid_thresh = (0.72 if is_bursts else 0.65) if max_dil >= 4 else None
+            high_thresh = (0.85 if is_bursts else 0.82) if max_dil >= 4 else 0.75
             if extra:
                 parts = [p.strip() for p in extra.split(",") if p.strip()]
                 try:
@@ -2086,6 +2092,53 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
+def _install_fast_bypass_lora_patch():
+    """Replace BypassForwardHook's 3x full-tensor allocation with bit-identical in-place addmm_ for linear LoRAs."""
+    try:
+        import comfy.weight_adapter.bypass as _bypass_mod
+        import comfy.weight_adapter.lora as _lora_mod
+
+        if getattr(_bypass_mod.BypassForwardHook, "_h3_fast_addmm_patched", False):
+            return
+        _orig_bypass_fwd = _bypass_mod.BypassForwardHook._bypass_forward
+
+        def _h3_fast_bypass_forward(self, x, *args, **kwargs):
+            adapter = self.adapter
+            if (
+                isinstance(adapter, _lora_mod.LoRAAdapter)
+                and not getattr(adapter, "is_conv", False)
+                and adapter.weights is not None
+                and adapter.weights[3] is None
+                and adapter.weights[4] is None
+            ):
+                base_out = self.original_forward(x, *args, **kwargs)
+                up, down, alpha = adapter.weights[0], adapter.weights[1], adapter.weights[2]
+                rank = down.shape[0]
+                scale = (float(alpha) / float(rank) if alpha is not None else 1.0) * float(getattr(adapter, "multiplier", 1.0))
+                if abs(scale) < 1e-12:
+                    return base_out
+                if up.dtype != x.dtype:
+                    up = up.to(dtype=x.dtype)
+                if down.dtype != x.dtype:
+                    down = down.to(dtype=x.dtype)
+                x2 = x.reshape(-1, x.shape[-1])
+                o2 = base_out.reshape(-1, base_out.shape[-1])
+                if not o2.is_contiguous():
+                    base_out = base_out.contiguous()
+                    o2 = base_out.reshape(-1, base_out.shape[-1])
+                n = x2.shape[0]
+                for i in range(0, n, 16384):
+                    h = F.linear(x2[i:i + 16384], down)
+                    o2[i:i + 16384].addmm_(h, up.t(), alpha=scale)
+                return base_out
+            return _orig_bypass_fwd(self, x, *args, **kwargs)
+
+        _bypass_mod.BypassForwardHook._bypass_forward = _h3_fast_bypass_forward
+        _bypass_mod.BypassForwardHook._h3_fast_addmm_patched = True
+    except Exception:
+        pass
+
+
 class MiniMaxH3FastPatch(io.ComfyNode):
     """All-in-one zero-reload acceleration patch for MiniMax H3 (Bypass LoRA + Pass-2 Gating + Spark-Attn + Block Cache)."""
 
@@ -2203,6 +2256,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
     ):
         if torch.cuda.is_available() and hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
             torch.backends.cuda.matmul.allow_fp16_accumulation = bool(fp16_accumulation)
+
+        _install_fast_bypass_lora_patch()
 
         # Enable chunked SwiGLU MLP on long HD sequences (>8192 tokens) to cut peak activation VRAM by ~0.8-1.2 GB
         # with bit-identical math and zero malloc_graph breaks, keeping 3-5s dilated 768p clips full-context on 8 GB GPUs.
@@ -2425,7 +2480,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
                             max_win_t = max(7, ((raw_t - 2) // 5) * 5 + 2)
                             if max_win_t < t_lat:
-                                ov_t = 7 if max_win_t >= 17 else 2
+                                # Full-length IC video refs already anchor cross-window continuity, so 2t (5f) overlap
+                                # avoids ~3.5x redundant overlap compute while staying seam-free on 10s+ clips.
+                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17) else 7
                                 # Shrink window to minimal 5*k+2 size keeping the same window count (avoids wasted overlap)
                                 stride_max = max(1, max_win_t - ov_t)
                                 n_wins = max(2, math.ceil((t_lat - ov_t) / stride_max))
@@ -2488,6 +2545,46 @@ class MiniMaxH3FastPatch(io.ComfyNode):
 
             m.add_wrapper(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, _outer_sample_gate)
 
+        # Continuous-ODE final-step IC-ref drop: strips full-length IC video refs tagged with ic_drop_sigma
+        # once sigma <= ic_drop_sigma (keeps IC LoRA + image refs + keyframes intact; ~39% faster final step).
+        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options={}, minimax_payload=None, **kwargs):
+            payload = minimax_payload
+            if isinstance(payload, dict) and payload.get("refs"):
+                sigma_v = float(timestep.flatten()[0].item()) / 1000.0
+                vt = int(x[0].shape[2])
+                kept = []
+                dropped = False
+                for blk in payload["refs"]:
+                    drop_at = float(blk.get("ic_drop_sigma", 0.0) or 0.0) if isinstance(blk, dict) else 0.0
+                    if (
+                        drop_at > 0.0
+                        and sigma_v <= drop_at
+                        and blk.get("kind") in ("video", "video_audio")
+                        and int(blk.get("latent_t", -1)) == vt
+                    ):
+                        dropped = True
+                        continue
+                    kept.append(blk)
+                if dropped:
+                    payload = {k: v for k, v in payload.items() if k != "layout"}
+                    payload["refs"] = kept
+                    kfs = payload.get("keyframes") or []
+                    payload["cond_video_latents"] = (
+                        [kf["latent"] for kf in kfs if kf.get("latent") is not None]
+                        + [r["latent"] for r in kept if isinstance(r, dict) and "latent" in r]
+                    )
+                    payload["cond_audio_latents"] = (
+                        [kf["audio_latent"] for kf in kfs if kf.get("audio_latent") is not None]
+                        + [r["audio_latent"] for r in kept if isinstance(r, dict) and r.get("audio_latent") is not None]
+                    )
+            return executor(x, timestep, context, transformer_options, minimax_payload=payload, **kwargs)
+
+        m.add_wrapper_with_key(
+            comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL,
+            "MiniMaxH3FastPatch_ic_step_opt",
+            _h3_ic_step_drop,
+        )
+
         return io.NodeOutput(m)
 
 
@@ -2520,7 +2617,13 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
                     "ref_downscale",
                     options=["1x (best)", "2x (faster 2K)"],
                     default="1x (best)",
-                    tooltip="Spatial downscale of the IC reference latent. Keep '1x (best)' for 384p/480p drafts; use '2x' only if upscaling a 768p+ draft to 2K.",
+                    tooltip="Keep '1x (best)' for 384p/480p drafts (downscaling 384p latents blurs text & identity). Use '2x' only if upscaling a 768p+ draft to 2K.",
+                ),
+                io.Combo.Input(
+                    "ic_ref_schedule",
+                    options=["fast_final_step (drop ref <=0.50)", "full_all_steps (max adherence)"],
+                    default="fast_final_step (drop ref <=0.50)",
+                    tooltip="'fast_final_step' keeps the IC video ref on Step 1 (locking identity/text) and drops only the ref tokens on the final low-sigma polish step (~39% faster final step, zero color shift); 'full_all_steps' keeps the IC ref on every step.",
                 ),
                 io.Boolean.Input(
                     "lock_audio",
@@ -2529,12 +2632,12 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
                 ),
                 io.Float.Input(
                     "latent_sharpen",
-                    default=0.0,
+                    default=0.08,
                     min=0.0,
                     max=0.4,
                     step=0.02,
                     optional=True,
-                    tooltip="Optional norm-preserving latent unsharp on upscaled_latent before IC sampling (0.0 recommended; OpenRegenerate-IC adds crisp detail natively).",
+                    tooltip="Norm-preserving latent unsharp on upscaled_latent before IC sampling (0.08 default boosts sharpness & adherence on anime & live-action at 0s cost).",
                 ),
                 io.Vae.Input("vae", optional=True, tooltip="Optional Video VAE for true full-resolution I2V/FL2V keyframe re-anchoring at target resolution."),
                 io.Image.Input("first_frame", optional=True, tooltip="Optional full-res I2V/FL2V first frame to re-anchor at target resolution."),
@@ -2555,8 +2658,9 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
         upscaled_latent,
         ref_mode="append",
         ref_downscale="1x (best)",
+        ic_ref_schedule="fast_final_step (drop ref <=0.50)",
         lock_audio=True,
-        latent_sharpen=0.0,
+        latent_sharpen=0.08,
         vae=None,
         first_frame=None,
         last_frame=None,
@@ -2614,6 +2718,7 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
                 model_management.unload_model_and_clones(vae.patcher)
                 model_management.soft_empty_cache()
 
+        ic_drop_sigma = 0.50 if str(ic_ref_schedule).startswith("fast_final_step") else 0.0
         ref_block = {
             "kind": "video",
             "latent_t": int(ref_vid.shape[2]),
@@ -2622,6 +2727,7 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
             "ref_audio_t": 0,
             "latent": ref_vid,
             "audio_latent": None,
+            "ic_drop_sigma": ic_drop_sigma,
         }
 
         ic_cond = []

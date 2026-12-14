@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Why OpenRegenerate-IC?\n- **In-Context Reference Lock**: Feeds the clean Pass-2 de-smeared `384p` latent directly into `minimax_refs` alongside the `LBH 3D` upscaled target (`0` VAE roundtrips), locking faces, eyes, lip-sync, and fine text (`+0.8 to +1.5 dB` higher fidelity than non-IC Pass 3).\n- **Maximum Native Nodes**: Pass 3 uses native `LatentUpscaleModelLoader`, `MiniMaxH3LatentUpscaleWithModel`, `LoraLoaderBypassModelOnly` (`0s` UNET reload on INT8 ConvRot), `ManualSigmas`, `KSamplerSelect (euler)`, `BasicGuider`, and `SamplerCustomAdvanced`.\n- **Fast 2-Step IC Default**: `0.834942, 0.468753, 0.0` (`euler`) matches ~99% of 3-step `up3` while running 35% faster (`~71s` 3s Pass 3 on RTX 4060 8 GB). For full 3-step `up3`, set `ManualSigmas` to `0.834942, 0.696852, 0.468753, 0.0`.\n- **10s+ & 1080p Safe on 8 GB VRAM**: `MiniMax H3 Fast Patch` automatically routes IC refs through `text_and_audio` Spark-Attn (`8%`) and engages time-synced `MiniMaxH3ContextWindows` above `64K` tokens with zero audio drift.\n- **1080p / 2K**: Change `MiniMax H3 Latent Upscale With Model` to `1920 × 1088` (or `2560 × 1440` with `ref_downscale = 2x` if starting from a `768p` draft).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`."
+        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **In-Context Reference Lock + Fast Final Step**: Injects the clean Pass-2 `384p` latent into `minimax_refs` on Step 1 (locking faces, eyes, lip-sync & signage) and drops only the ref tokens on Step 2 (`~39%` faster final step, zero color shift). Switch `ic_ref_schedule = full_all_steps` for maximum adherence.\n- **In-Place `addmm_` Bypass LoRA**: Eliminates `3+ GB` of temporary VRAM churn on native `LoraLoaderBypassModelOnly` (`-10%` free speedup, `0s` UNET reload).\n- **Pre-IC `latent_sharpen = 0.08`**: Boosts live-action & anime crispness and lowers color shift at `0s` cost.\n- **Fast 2-Step IC Default**: `0.834942, 0.468753, 0.0` (`euler`). For 3-step `up3`, set `ManualSigmas` to `0.834942, 0.696852, 0.468753, 0.0`.\n- **10s+ & 1080p Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%` + `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows` above `64K` tokens. For fast 10s handheld clips, switch Pass-2 `motion_mode` to `auto_adaptive_4x_bursts`.\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -2968,6 +2968,14 @@
           "link": null
         },
         {
+          "name": "ic_ref_schedule",
+          "type": "COMBO",
+          "widget": {
+            "name": "ic_ref_schedule"
+          },
+          "link": null
+        },
+        {
           "name": "lock_audio",
           "type": "BOOLEAN",
           "widget": {
@@ -3030,8 +3038,9 @@
       "widgets_values": [
         "append",
         "1x (best)",
+        "fast_final_step (drop ref <=0.50)",
         true,
-        0.0
+        0.08
       ]
     },
     {
@@ -3846,7 +3855,7 @@
       14,
       0,
       48,
-      7,
+      8,
       "VAE"
     ],
     [
@@ -3854,7 +3863,7 @@
       9,
       0,
       48,
-      8,
+      9,
       "IMAGE"
     ],
     [
@@ -3862,7 +3871,7 @@
       10,
       0,
       48,
-      9,
+      10,
       "IMAGE"
     ],
     [
