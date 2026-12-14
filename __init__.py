@@ -1655,12 +1655,19 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             free_gb = model_management.get_free_memory(vae.device) / (1024 ** 3)
         px_area = (int(video.shape[3]) * 16) * (int(video.shape[4]) * 16)
         area_scale = max(0.5, px_area / float(1344 * 768))
+        # Keep Sol-H3-VAE safely below WDDM spill on 8 GB GPUs at 1080p/2K
+        # (~0.38 GB per 5-latent block * area_scale on top of ~1.9 GB VAE weights + display reserve).
+        usable_act_gb = max(1.2, free_gb - 2.4)
         if free_gb >= 5.2 * area_scale:
             core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
         elif free_gb >= 3.8 * area_scale:
             core_blocks = 9   # up to 45 latent tokens
         else:
-            core_blocks = 6   # 30 latent tokens (~102 frames) for tight VRAM / 1080p+
+            max_total_blocks = max(3, int(usable_act_gb / (0.38 * area_scale)))
+            if num_blocks <= max_total_blocks:
+                core_blocks = num_blocks
+            else:
+                core_blocks = max(1, min(6, max_total_blocks - 2))
         halo_blocks = 0 if num_blocks <= core_blocks else 1
 
         chunk_max_t = min(total_t, (core_blocks + 2 * halo_blocks) * block_t)
