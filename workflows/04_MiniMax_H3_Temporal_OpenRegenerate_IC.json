@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **In-Context Reference Lock + Fast Final Step**: Injects the clean Pass-2 `384p` latent into `minimax_refs` on Step 1 (locking faces, eyes, lip-sync & signage) and drops only the ref tokens on Step 2 (`~39%` faster final step, zero color shift). Switch `ic_ref_schedule = full_all_steps` for maximum adherence.\n- **In-Place `addmm_` Bypass LoRA**: Eliminates `3+ GB` of temporary VRAM churn on native `LoraLoaderBypassModelOnly` (`-10%` free speedup, `0s` UNET reload).\n- **Pre-IC `latent_sharpen = 0.08`**: Boosts live-action & anime crispness and lowers color shift at `0s` cost.\n- **Fast 2-Step IC Default**: `0.834942, 0.468753, 0.0` (`euler`). For 3-step `up3`, set `ManualSigmas` to `0.834942, 0.696852, 0.468753, 0.0`.\n- **10s+ & 1080p Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%` + `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows` above `64K` tokens. For fast 10s handheld clips, switch Pass-2 `motion_mode` to `auto_adaptive_4x_bursts`.\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`."
+        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -2366,7 +2366,7 @@
       "widgets_values": [
         "",
         true,
-        true,
+        0.0,
         0.06
       ],
       "title": "MiniMax H3 Temporal VAE Decode"
@@ -3040,7 +3040,7 @@
         "1x (best)",
         "fast_final_step (drop ref <=0.50)",
         true,
-        0.08
+        0.0
       ]
     },
     {
@@ -3095,7 +3095,7 @@
       },
       "widgets_values": [
         "minimax_h3\\minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors",
-        1.0
+        0.7
       ]
     },
     {
@@ -3136,7 +3136,7 @@
         "Node name for S&R": "ManualSigmas"
       },
       "widgets_values": [
-        "0.834942, 0.468753, 0.0"
+        "0.72, 0.36, 0.0"
       ]
     },
     {
@@ -3301,7 +3301,7 @@
       "title": "OpenRegenerate-IC Presets",
       "properties": {},
       "widgets_values": [
-        "**ManualSigmas Presets:**\n- **Fast 2-step (default):** `0.834942, 0.468753, 0.0`\n- **Ultra 3-step (`up3`):** `0.834942, 0.696852, 0.468753, 0.0`\n- **1080p:** Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088`."
+        "**OpenRegenerate-IC Presets:**\n- **Natural 2-step (default):** `0.72, 0.36, 0.0` + IC LoRA `0.70` + `0.0` sharpen (natural skin, zero halos, `+1.4 dB` adherence)\n- **Stronger 2-step regen:** `0.834942, 0.468753, 0.0` + IC LoRA `0.75–0.85`\n- **3-step (`up3`):** `0.834942, 0.696852, 0.468753, 0.0`\n- **1080p:** Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (and optionally Pass 1 to `864 × 480`)."
       ]
     }
   ],

@@ -1178,8 +1178,8 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
             logging.info("[MiniMaxH3UpscaleSchedule] distilled_2step_polish -> 2 steps, tail=[0.65, 0.32, 0.0]")
             return io.NodeOutput(tail)
         if scheduler == "openregen_ic_2step":
-            tail = torch.tensor([0.834942, 0.468753, 0.0], dtype=torch.float32)
-            logging.info("[MiniMaxH3UpscaleSchedule] openregen_ic_2step -> 2 steps, tail=[0.834942, 0.468753, 0.0]")
+            tail = torch.tensor([0.72, 0.36, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] openregen_ic_2step -> 2 steps, tail=[0.72, 0.36, 0.0]")
             return io.NodeOutput(tail)
         if scheduler == "openregen_ic_up3":
             tail = torch.tensor([0.834942, 0.696852, 0.468753, 0.0], dtype=torch.float32)
@@ -2437,7 +2437,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             or bool(getattr(guider.model_patcher, "injections", None))
                         )
                         dense_budget = int(28_000 * vram_scale)
-                        full_ctx_budget = int((64_000 if has_active_lora else 68_000) * vram_scale)
+                        full_ctx_budget = int((54_000 if has_active_lora else 58_000) * vram_scale)
                         drop_dense = (
                             total_tok > dense_budget
                             or (is_refine and total_tok >= max(8192, eff_min))
@@ -2481,7 +2481,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         if total_tok > full_ctx_budget and "context_handler" not in guider.model_options:
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
-                            win_budget = int((54_000 if has_active_lora else 56_000) * vram_scale)
+                            win_budget = int((48_000 if has_active_lora else 52_000) * vram_scale)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
@@ -2639,12 +2639,12 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
                 ),
                 io.Float.Input(
                     "latent_sharpen",
-                    default=0.08,
+                    default=0.0,
                     min=0.0,
                     max=0.4,
                     step=0.02,
                     optional=True,
-                    tooltip="Norm-preserving latent unsharp on upscaled_latent before IC sampling (0.08 default boosts sharpness & adherence on anime & live-action at 0s cost).",
+                    tooltip="Optional norm-preserving latent unsharp before IC sampling. Keep 0.0 (default) to avoid over-baked skin/halos under OpenRegenerate-IC.",
                 ),
                 io.Vae.Input("vae", optional=True, tooltip="Optional Video VAE for true full-resolution I2V/FL2V keyframe re-anchoring at target resolution."),
                 io.Image.Input("first_frame", optional=True, tooltip="Optional full-res I2V/FL2V first frame to re-anchor at target resolution."),
@@ -2667,7 +2667,7 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
         ref_downscale="1x (best)",
         ic_ref_schedule="fast_final_step (drop ref <=0.50)",
         lock_audio=True,
-        latent_sharpen=0.08,
+        latent_sharpen=0.0,
         vae=None,
         first_frame=None,
         last_frame=None,
