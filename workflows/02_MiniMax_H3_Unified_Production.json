@@ -2368,7 +2368,7 @@
         "",
         true,
         true,
-        0.06
+        0.0
       ],
       "title": "MiniMax H3 Temporal VAE Decode"
     },
@@ -2976,7 +2976,7 @@
         "auto",
         "",
         "auto",
-        0.2,
+        0.12,
         ""
       ],
       "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",

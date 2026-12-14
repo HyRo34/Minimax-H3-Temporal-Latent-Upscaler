@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 03 — MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) — beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344×768` (or `1920×1088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344×768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920×1088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.06`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding."
+        "# 03 — MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) — beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344×768` (or `1920×1088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344×768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920×1088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.0`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -2368,7 +2368,7 @@
         "",
         true,
         true,
-        0.06
+        0.0
       ],
       "title": "MiniMax H3 Temporal VAE Decode"
     },
@@ -2976,7 +2976,7 @@
         "auto",
         "",
         "auto",
-        0.14,
+        0.08,
         ""
       ],
       "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
