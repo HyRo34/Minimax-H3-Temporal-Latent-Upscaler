@@ -2366,8 +2366,8 @@
       "widgets_values": [
         "",
         true,
-        0.0,
-        0.06
+        true,
+        0.0
       ],
       "title": "MiniMax H3 Temporal VAE Decode"
     },
