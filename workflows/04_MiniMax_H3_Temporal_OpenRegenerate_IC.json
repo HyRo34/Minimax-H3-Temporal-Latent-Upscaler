@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
-  "last_node_id": 57,
-  "last_link_id": 86,
+  "last_node_id": 58,
+  "last_link_id": 87,
   "nodes": [
     {
       "id": 1,
@@ -76,8 +76,8 @@
       ],
       "title": "2. INPUT IMAGES & AUDIO (Optional)",
       "properties": {
-        "matchColors": "yellow",
-        "matchTitle": "",
+        "matchColors": "",
+        "matchTitle": "^[A-D]\\.",
         "showNav": false,
         "showAllGraphs": false,
         "sort": "alphanumeric",
@@ -108,10 +108,10 @@
           "links": []
         }
       ],
-      "title": "3. HARDWARE, LORAS, SPEEDUPS & FINISH",
+      "title": "3. LORAS, PASSES & FINISH (Optional)",
       "properties": {
-        "matchColors": "brown",
-        "matchTitle": "",
+        "matchColors": "",
+        "matchTitle": "^(3B\\.|5\\.|6\\.|8\\.)",
         "showNav": false,
         "showAllGraphs": false,
         "sort": "alphanumeric",
@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`."
+        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs (e.g. Anime + Character + Style) in one node (or chain multiple nodes) with `0s` reload on INT8 ConvRot. Choose `all_passes`, `pass1_only`, or `refine_only`, and 1-click toggle the whole stack from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -1501,11 +1501,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            37,
-            38,
-            50,
-            51,
-            78
+            87
           ]
         }
       ],
@@ -3303,6 +3299,137 @@
       "widgets_values": [
         "**OpenRegenerate-IC Presets:**\n- **Natural 2-step (default):** `0.72, 0.36, 0.0` + IC LoRA `0.70` + `0.0` sharpen (natural skin, zero halos, `+1.4 dB` adherence)\n- **Stronger 2-step regen:** `0.834942, 0.468753, 0.0` + IC LoRA `0.75–0.85`\n- **3-step (`up3`):** `0.834942, 0.696852, 0.468753, 0.0`\n- **1080p:** Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (and optionally Pass 1 to `864 × 480`)."
       ]
+    },
+    {
+      "id": 58,
+      "type": "MiniMaxH3MultiBypassLoRA",
+      "pos": [
+        1970,
+        710
+      ],
+      "size": [
+        340,
+        365
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 87
+        },
+        {
+          "name": "lora_1",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_1"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_1",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_1"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_2",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_2"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_2",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_2"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_3",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_3"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_3",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_3"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_4",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_4"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_4",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_4"
+          },
+          "link": null
+        },
+        {
+          "name": "apply_to",
+          "type": "COMBO",
+          "widget": {
+            "name": "apply_to"
+          },
+          "link": null
+        },
+        {
+          "name": "split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "split_sigma"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            37,
+            38,
+            50,
+            51,
+            78
+          ]
+        }
+      ],
+      "title": "Multi-Bypass LoRA Stack (4 Slots, Chainable)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
+      },
+      "widgets_values": [
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
+        0.9
+      ]
     }
   ],
   "links": [
@@ -3564,7 +3691,7 @@
     ],
     [
       37,
-      23,
+      58,
       0,
       28,
       0,
@@ -3572,7 +3699,7 @@
     ],
     [
       38,
-      23,
+      58,
       0,
       29,
       0,
@@ -3652,7 +3779,7 @@
     ],
     [
       50,
-      23,
+      58,
       0,
       37,
       0,
@@ -3660,7 +3787,7 @@
     ],
     [
       51,
-      23,
+      58,
       0,
       38,
       0,
@@ -3876,7 +4003,7 @@
     ],
     [
       78,
-      23,
+      58,
       0,
       56,
       0,
@@ -3945,6 +4072,14 @@
       41,
       0,
       "LATENT"
+    ],
+    [
+      87,
+      23,
+      0,
+      58,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -3983,7 +4118,7 @@
         290,
         380
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -3996,7 +4131,7 @@
         295,
         380
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -4009,7 +4144,7 @@
         290,
         375
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -4022,7 +4157,7 @@
         295,
         255
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -4076,6 +4211,19 @@
       ],
       "color": "#8a5a3b",
       "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 17,
+      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
+      "bounding": [
+        1950,
+        665,
+        380,
+        430
+      ],
+      "color": "#8a5a3b",
+      "font_size": 24,
       "flags": {}
     },
     {

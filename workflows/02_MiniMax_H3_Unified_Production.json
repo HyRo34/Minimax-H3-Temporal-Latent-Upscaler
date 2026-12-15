@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
-  "last_node_id": 53,
-  "last_link_id": 85,
+  "last_node_id": 54,
+  "last_link_id": 86,
   "nodes": [
     {
       "id": 1,
@@ -76,8 +76,8 @@
       ],
       "title": "2. INPUT IMAGES & AUDIO (Optional)",
       "properties": {
-        "matchColors": "yellow",
-        "matchTitle": "",
+        "matchColors": "",
+        "matchTitle": "^[A-D]\\.",
         "showNav": false,
         "showAllGraphs": false,
         "sort": "alphanumeric",
@@ -108,10 +108,10 @@
           "links": []
         }
       ],
-      "title": "3. HARDWARE, LORAS, SPEEDUPS & FINISH",
+      "title": "3. LORAS, PASSES & FINISH (Optional)",
       "properties": {
-        "matchColors": "brown",
-        "matchTitle": "",
+        "matchColors": "",
+        "matchTitle": "^(3B\\.|5\\.|6\\.|8\\.)",
         "showNav": false,
         "showAllGraphs": false,
         "sort": "alphanumeric",
@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 02 — MiniMax H3 Unified Production (3-Pass HD + OOM Guard)\n\nClean, fast daily-driver workflow for **T2V, I2V, FL2V, and Ref2V** with automatic 8 GB VRAM OOM protection.\n\n### 3-Pass Technique\n1. **Pass 1 (`672×384`)**: `beta 12` + `res_multistep` + `balanced` spatial-patch cache (`9/12` steps, `~60s` 3s).\n2. **Pass 2 (`384p` Adaptive `4x` De-Smear)**: Expands only fast-motion bursts (`1x/2x/3x/4x`), crops the burst, runs 2-step `DMAD Re-Noise`, and merges back (auto-skips on calm clips).\n3. **Pass 3 (`1344×768` HD Polish)**: Decoupled `LBH 3D` `2.0x` + automatic true-`768p` I2V/FL2V keyframe re-anchor (`+3.9 dB` in 1 step!) + `distilled_1step_polish` (`[0.65, 0.0]`, `~36–45s`).\n\n### Quick Switches\n- **T2V / I2V / FL2V vs Ref2V**: Flip **Mode Switch** (`OFF` = FL2VA, `ON` = Ref2VA) and enable Image 1–3 in **Fast Groups Bypasser**.\n- **Fast Draft**: Set Pass 3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps) or Pass 1 to `dmad_6step`.\n- **Max Ultra Detail**: Switch Pass 3 schedule to `distilled_2step_polish` (`latent_sharpen = 0.14`) or open **`03_MiniMax_H3_Ultra_Quality.json`**."
+        "# 02 — MiniMax H3 Unified Production (3-Pass HD + OOM Guard)\n\nClean, fast daily-driver workflow for **T2V, I2V, FL2V, and Ref2V** with automatic 8 GB VRAM OOM protection.\n\n### 3-Pass Technique\n1. **Pass 1 (`672×384`)**: `beta 12` + `res_multistep` + `balanced` spatial-patch cache (`9/12` steps, `~60s` 3s).\n2. **Pass 2 (`384p` Adaptive `4x` De-Smear)**: Expands only fast-motion bursts (`1x/2x/3x/4x`), crops the burst, runs 2-step `DMAD Re-Noise`, and merges back (auto-skips on calm clips).\n3. **Pass 3 (`1344×768` HD Polish)**: Decoupled `LBH 3D` `2.0x` + automatic true-`768p` I2V/FL2V keyframe re-anchor (`+3.9 dB` in 1 step!) + `distilled_1step_polish` (`[0.65, 0.0]`, `~36–45s`).\n\n### Quick Switches\n- **T2V / I2V / FL2V vs Ref2V**: Flip **Mode Switch** (`OFF` = FL2VA, `ON` = Ref2VA) and enable Image 1–3 in **Fast Groups Bypasser**.\n- **Fast Draft**: Set Pass 3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps) or Pass 1 to `dmad_6step`.\n- **Max Ultra Detail**: Switch Pass 3 schedule to `distilled_2step_polish` (`latent_sharpen = 0.14`) or open **`03_MiniMax_H3_Ultra_Quality.json`**.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs (e.g. Anime + Character + Style) in one node (or chain multiple nodes) with `0s` reload on INT8 ConvRot. Choose `all_passes`, `pass1_only`, or `refine_only`, and 1-click toggle the whole stack from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -1501,12 +1501,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            37,
-            38,
-            50,
-            51,
-            72,
-            74
+            86
           ]
         }
       ],
@@ -3244,6 +3239,138 @@
       "widgets_values": [
         "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344×768`) with zero window seams.\n- **5s–10s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3–4.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3×3` patch motion guard to prevent limb ghosting."
       ]
+    },
+    {
+      "id": 54,
+      "type": "MiniMaxH3MultiBypassLoRA",
+      "pos": [
+        1970,
+        710
+      ],
+      "size": [
+        340,
+        365
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 86
+        },
+        {
+          "name": "lora_1",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_1"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_1",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_1"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_2",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_2"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_2",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_2"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_3",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_3"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_3",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_3"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_4",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_4"
+          },
+          "link": null
+        },
+        {
+          "name": "strength_4",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength_4"
+          },
+          "link": null
+        },
+        {
+          "name": "apply_to",
+          "type": "COMBO",
+          "widget": {
+            "name": "apply_to"
+          },
+          "link": null
+        },
+        {
+          "name": "split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "split_sigma"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            37,
+            38,
+            50,
+            51,
+            72,
+            74
+          ]
+        }
+      ],
+      "title": "Multi-Bypass LoRA Stack (4 Slots, Chainable)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
+      },
+      "widgets_values": [
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
+        0.9
+      ]
     }
   ],
   "links": [
@@ -3505,7 +3632,7 @@
     ],
     [
       37,
-      23,
+      54,
       0,
       28,
       0,
@@ -3513,7 +3640,7 @@
     ],
     [
       38,
-      23,
+      54,
       0,
       29,
       0,
@@ -3593,7 +3720,7 @@
     ],
     [
       50,
-      23,
+      54,
       0,
       37,
       0,
@@ -3601,7 +3728,7 @@
     ],
     [
       51,
-      23,
+      54,
       0,
       38,
       0,
@@ -3761,7 +3888,7 @@
     ],
     [
       72,
-      23,
+      54,
       0,
       49,
       0,
@@ -3777,7 +3904,7 @@
     ],
     [
       74,
-      23,
+      54,
       0,
       50,
       0,
@@ -3870,6 +3997,14 @@
       48,
       11,
       "IMAGE"
+    ],
+    [
+      86,
+      23,
+      0,
+      54,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -3908,7 +4043,7 @@
         290,
         380
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -3921,7 +4056,7 @@
         295,
         380
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -3934,7 +4069,7 @@
         290,
         375
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -3947,7 +4082,7 @@
         295,
         255
       ],
-      "color": "#5a6b4e",
+      "color": "#7c6a2d",
       "font_size": 18,
       "flags": {}
     },
@@ -4001,6 +4136,19 @@
       ],
       "color": "#8a5a3b",
       "font_size": 22,
+      "flags": {}
+    },
+    {
+      "id": 17,
+      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
+      "bounding": [
+        1950,
+        665,
+        380,
+        430
+      ],
+      "color": "#8a5a3b",
+      "font_size": 24,
       "flags": {}
     },
     {

@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from comfy import model_management
 import comfy.lora
+import comfy.lora_convert
 import comfy.patcher_extension
 import comfy.utils
 import comfy.weight_adapter as _weight_adapter
@@ -1828,6 +1829,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
 
 
 _BYPASS_LORA_STATE_CACHE = {}
+_BYPASS_LORA_CACHE_MAX = 4
 
 
 def _load_cached_lora_sd(lora_name):
@@ -1835,9 +1837,13 @@ def _load_cached_lora_sd(lora_name):
     mtime = Path(path).stat().st_mtime
     cached = _BYPASS_LORA_STATE_CACHE.get(path)
     if cached is not None and cached[0] == mtime:
+        # Refresh LRU order
+        _BYPASS_LORA_STATE_CACHE[path] = _BYPASS_LORA_STATE_CACHE.pop(path)
         return cached[1]
     sd = comfy.utils.load_torch_file(path, safe_load=True)
-    _BYPASS_LORA_STATE_CACHE.clear()
+    sd = comfy.lora_convert.convert_lora(sd)
+    while len(_BYPASS_LORA_STATE_CACHE) >= _BYPASS_LORA_CACHE_MAX:
+        _BYPASS_LORA_STATE_CACHE.pop(next(iter(_BYPASS_LORA_STATE_CACHE)))
     _BYPASS_LORA_STATE_CACHE[path] = (mtime, sd)
     return sd
 
@@ -2099,11 +2105,259 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
+_H3_ACTIVE_START_SIGMA = []
+
+
+def _get_active_start_sigma():
+    return _H3_ACTIVE_START_SIGMA[-1] if _H3_ACTIVE_START_SIGMA else 1.0
+
+
+def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
+    sigmas = kwargs.get("sigmas")
+    if sigmas is None and len(args) > 3:
+        sigmas = args[3]
+    start_sigma = float(sigmas[0].item()) if (torch.is_tensor(sigmas) and sigmas.numel() > 0) else 1.0
+    _H3_ACTIVE_START_SIGMA.append(start_sigma)
+    try:
+        return sample_fn(*args, **kwargs)
+    finally:
+        _H3_ACTIVE_START_SIGMA.pop()
+
+
+class _MultiBypassForwardHook:
+    """Single per-module bypass hook supporting N stacked LoRAs with chunked in-place addmm_ and clean VRAM eject."""
+
+    def __init__(self, module, entries):
+        self.module = module
+        # entries: list of (adapter, strength, gate_mode, split_sigma)
+        self.entries = list(entries)
+        self.has_gated = any(e[2] is not None for e in self.entries)
+        self.original_forward = None
+        self.original_force_forward = False
+        self.gpu_entries = None
+
+    def inject(self):
+        if self.original_forward is not None:
+            return
+        import comfy.weight_adapter.bypass as _bypass_mod
+        import comfy.weight_adapter.lora as _lora_mod
+
+        device = model_management.get_torch_device()
+        dtype = None
+        if hasattr(self.module, "weight") and self.module.weight is not None:
+            w_dt = self.module.weight.dtype
+            if w_dt in (torch.float32, torch.float16, torch.bfloat16):
+                dtype = w_dt
+
+        mod_info = _bypass_mod.get_module_type_info(self.module)
+        prepared = []
+        for adapter, strength, gate_mode, split_sigma in self.entries:
+            if (
+                isinstance(adapter, _lora_mod.LoRAAdapter)
+                and not mod_info["is_conv"]
+                and adapter.weights is not None
+                and adapter.weights[3] is None
+                and adapter.weights[4] is None
+            ):
+                up, down, alpha = adapter.weights[0], adapter.weights[1], adapter.weights[2]
+                rank = down.shape[0]
+                scale = (float(alpha) / float(rank) if alpha is not None else 1.0) * float(strength)
+                if abs(scale) < 1e-12:
+                    continue
+                up_g = up.to(device=device, dtype=dtype) if dtype is not None else up.to(device=device)
+                down_g = down.to(device=device, dtype=dtype) if dtype is not None else down.to(device=device)
+                prepared.append(["linear_lora", up_g, down_g, scale, gate_mode, split_sigma])
+            else:
+                import copy as _copy
+
+                adp = _copy.copy(adapter)
+                adp.multiplier = float(strength)
+                adp.is_conv = mod_info["is_conv"]
+                adp.conv_dim = mod_info["conv_dim"]
+                adp.kernel_size = mod_info["kernel_size"]
+                adp.in_channels = mod_info["in_channels"]
+                adp.out_channels = mod_info["out_channels"]
+                adp.kw_dict = (
+                    {
+                        "stride": mod_info["stride"],
+                        "padding": mod_info["padding"],
+                        "dilation": mod_info["dilation"],
+                        "groups": mod_info["groups"],
+                    }
+                    if mod_info["is_conv"]
+                    else {}
+                )
+                if hasattr(adp, "weights") and adp.weights is not None:
+                    ws = adp.weights
+                    if isinstance(ws, (list, tuple)):
+                        moved = [
+                            (w.to(device=device, dtype=dtype) if dtype is not None else w.to(device=device))
+                            if isinstance(w, torch.Tensor)
+                            else w
+                            for w in ws
+                        ]
+                        adp.weights = tuple(moved) if isinstance(ws, tuple) else moved
+                    elif isinstance(ws, torch.Tensor):
+                        adp.weights = ws.to(device=device, dtype=dtype) if dtype is not None else ws.to(device=device)
+                prepared.append(["generic", adp, gate_mode, split_sigma])
+
+        self.gpu_entries = prepared
+        self.original_forward = self.module.forward
+        self.original_force_forward = getattr(self.module, "comfy_force_forward", False)
+        self.module.comfy_force_forward = True
+        self.module.forward = self._forward
+
+    def _forward(self, x, *args, **kwargs):
+        base_out = self.original_forward(x, *args, **kwargs)
+        entries = self.gpu_entries
+        if not entries:
+            return base_out
+        start_sigma = _get_active_start_sigma() if self.has_gated else 1.0
+        x2 = None
+        o2 = None
+        n = 0
+        for entry in entries:
+            kind = entry[0]
+            gate_mode = entry[-2]
+            if gate_mode == "gt" and not (start_sigma > entry[-1]):
+                continue
+            if gate_mode == "le" and not (start_sigma <= entry[-1]):
+                continue
+            if kind == "linear_lora":
+                up, down, scale = entry[1], entry[2], entry[3]
+                if up.dtype != x.dtype:
+                    up = up.to(dtype=x.dtype)
+                    entry[1] = up
+                if down.dtype != x.dtype:
+                    down = down.to(dtype=x.dtype)
+                    entry[2] = down
+                if x2 is None:
+                    x2 = x.reshape(-1, x.shape[-1])
+                    if not base_out.is_contiguous():
+                        base_out = base_out.contiguous()
+                    o2 = base_out.reshape(-1, base_out.shape[-1])
+                    n = x2.shape[0]
+                for i in range(0, n, 16384):
+                    h = F.linear(x2[i:i + 16384], down)
+                    o2[i:i + 16384].addmm_(h, up.t(), alpha=scale)
+            else:
+                adp = entry[1]
+                base_out = adp.g(base_out + adp.h(x, base_out))
+                x2 = None
+                o2 = None
+        return base_out
+
+    def eject(self):
+        if self.original_forward is None:
+            return
+        self.module.forward = self.original_forward
+        self.module.comfy_force_forward = self.original_force_forward
+        self.original_forward = None
+        self.gpu_entries = None
+
+
+def _get_submodule_by_key(model, key):
+    module = model
+    try:
+        for part in key.split("."):
+            module = module[int(part)] if part.isdigit() else getattr(module, part)
+        return module
+    except (AttributeError, IndexError, KeyError):
+        return None
+
+
+def _append_bypass_lora_stack(model, loaded_specs):
+    """Stack one or more loaded bypass LoRA dicts onto model without overwriting previous bypass LoRAs.
+
+    loaded_specs: list of (loaded_dict, strength, gate_mode, split_sigma)
+      - gate_mode: None (all passes), 'gt' (start_sigma > split_sigma), or 'le' (start_sigma <= split_sigma).
+    """
+    m = model.clone()
+    prev_stack = list(m.model_options.get("_h3_bypass_lora_stack", ()))
+    model_sd_keys = set(m.model.state_dict().keys())
+    added_hooks = 0
+    matched_keys = set()
+
+    for loaded, strength, gate_mode, split_sigma in loaded_specs:
+        strength = float(strength)
+        if abs(strength) < 1e-6 or not loaded:
+            continue
+        regular_patches = {}
+        for key, patch_data in loaded.items():
+            if isinstance(patch_data, _weight_adapter.WeightAdapterBase):
+                if key in model_sd_keys:
+                    mod_key = key[:-7] if key.endswith(".weight") else key
+                    prev_stack.append((mod_key, patch_data, strength, gate_mode, float(split_sigma)))
+                    added_hooks += 1
+                    matched_keys.add(key)
+            else:
+                regular_patches[key] = patch_data
+        if regular_patches:
+            matched_keys.update(m.add_patches(regular_patches, strength))
+
+    if not prev_stack:
+        return m, matched_keys
+
+    grouped = {}
+    has_gated = False
+    for mod_key, adapter, strength, gate_mode, split_sigma in prev_stack:
+        grouped.setdefault(mod_key, []).append((adapter, strength, gate_mode, split_sigma))
+        if gate_mode is not None:
+            has_gated = True
+
+    hooks = []
+    for mod_key, entries in grouped.items():
+        module = _get_submodule_by_key(m.model, mod_key)
+        if module is not None and hasattr(module, "weight"):
+            hooks.append(_MultiBypassForwardHook(module, entries))
+
+    if hooks:
+        def _inject_all(model_patcher):
+            for hk in hooks:
+                hk.inject()
+
+        def _eject_all(model_patcher):
+            for hk in hooks:
+                hk.eject()
+
+        m.set_injections(
+            "bypass_lora",
+            [comfy.patcher_extension.PatcherInjection(inject=_inject_all, eject=_eject_all)],
+        )
+        m.model_options["_h3_bypass_lora_stack"] = prev_stack
+        if has_gated:
+            m.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+                "MiniMaxH3_bypass_lora_gate",
+                _h3_bypass_gate_wrapper,
+            )
+    return m, matched_keys
+
+
 def _install_fast_bypass_lora_patch():
-    """Replace BypassForwardHook's 3x full-tensor allocation with bit-identical in-place addmm_ for linear LoRAs."""
+    """Enable chunked in-place addmm_ bypass LoRAs and true multi-LoRA stacking on native LoraLoaderBypassModelOnly."""
     try:
         import comfy.weight_adapter.bypass as _bypass_mod
         import comfy.weight_adapter.lora as _lora_mod
+        import comfy.sd as _comfy_sd
+
+        if not getattr(_comfy_sd, "_h3_multi_bypass_patched", False):
+            _orig_load_bypass = _comfy_sd.load_bypass_lora_for_models
+
+            def _h3_stacking_load_bypass(model, clip, lora, strength_model, strength_clip):
+                if model is None:
+                    return _orig_load_bypass(model, clip, lora, strength_model, strength_clip)
+                key_map = comfy.lora.model_lora_keys_unet(model.model, {})
+                conv_lora = comfy.lora_convert.convert_lora(lora)
+                loaded = comfy.lora.load_lora(conv_lora, key_map)
+                new_model, _ = _append_bypass_lora_stack(model, [(loaded, strength_model, None, 0.90)])
+                new_clip = None
+                if clip is not None:
+                    _, new_clip = _orig_load_bypass(None, clip, lora, 0.0, strength_clip)
+                return (new_model, new_clip)
+
+            _comfy_sd.load_bypass_lora_for_models = _h3_stacking_load_bypass
+            _comfy_sd._h3_multi_bypass_patched = True
 
         if getattr(_bypass_mod.BypassForwardHook, "_h3_fast_addmm_patched", False):
             return
@@ -2295,35 +2549,14 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         # Unified single BypassInjectionManager for both shared bypass_lora and Pass-2-gated refiner LoRA.
         use_main = bypass_lora and bypass_lora != "none" and abs(float(bypass_lora_strength)) > 1e-6
         use_p2 = pass2_refiner_lora and pass2_refiner_lora != "none" and float(pass2_refiner_strength) > 1e-6
-        p2_gate = [0.0]
         if use_main or use_p2:
-            manager = _weight_adapter.BypassInjectionManager()
             key_map = comfy.lora.model_lora_keys_unet(m.model, {})
+            specs = []
             if use_main:
-                loaded = comfy.lora.load_lora(_load_cached_lora_sd(bypass_lora), key_map)
-                for key, adapter in loaded.items():
-                    if isinstance(adapter, _weight_adapter.WeightAdapterBase):
-                        manager.add_adapter(key, adapter, strength=float(bypass_lora_strength))
+                specs.append((comfy.lora.load_lora(_load_cached_lora_sd(bypass_lora), key_map), float(bypass_lora_strength), None, 0.90))
             if use_p2:
-                loaded = comfy.lora.load_lora(_load_cached_lora_sd(pass2_refiner_lora), key_map)
-                for key, adapter in loaded.items():
-                    if isinstance(adapter, _weight_adapter.WeightAdapterBase):
-                        orig_h = adapter.h
-
-                        def _make_gated_h(fn, gate):
-                            def _gated_h(x, base_out):
-                                g = gate[0]
-                                if g == 0.0:
-                                    return 0
-                                out = fn(x, base_out)
-                                return out if g == 1.0 else out * g
-
-                            return _gated_h
-
-                        adapter.h = _make_gated_h(orig_h, p2_gate)
-                        manager.add_adapter(key, adapter, strength=float(pass2_refiner_strength))
-            m = m.clone()
-            m.set_injections("bypass_lora", manager.create_injections(m.model))
+                specs.append((comfy.lora.load_lora(_load_cached_lora_sd(pass2_refiner_lora), key_map), float(pass2_refiner_strength), "le", float(pass2_max_sigma)))
+            m, _ = _append_bypass_lora_stack(m, specs)
 
         eff_min = 0 if attention_mode == "spark_always" else int(spark_min_tokens)
         if attention_mode in ("auto_spark", "spark_always", "sol_attn", "sla"):
@@ -2407,7 +2640,6 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 start_sigma = float(sigmas[0].item()) if (torch.is_tensor(sigmas) and sigmas.numel() > 0) else 1.0
                 is_pass2 = start_sigma <= max_sig
                 is_refine = start_sigma < 0.99
-                p2_gate[0] = 1.0 if (use_p2 and is_pass2) else 0.0
                 if cache_obj is not None:
                     cache_obj.reset()
                     cache_obj.total_steps = max(1, n_steps)
@@ -2545,7 +2777,6 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             "[MiniMaxH3FastPatch] DiffusionCache Pass 1: ran %d, skipped %d of %d steps.",
                             cache_obj.run_count, cache_obj.skip_count, cache_obj.run_count + cache_obj.skip_count,
                         )
-                    p2_gate[0] = 0.0
                     if cache_obj is not None:
                         cache_obj.enabled = False
                         cache_obj.reset()
@@ -2787,8 +3018,114 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
         return io.NodeOutput(out_lat, ic_cond, report)
 
 
+class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
+    """Stack up to 4 Bypass LoRAs (chainable) with fast in-place addmm_, pass gating, and zero overwrite."""
+
+    APPLY_SCOPES = [
+        "all_passes (Pass 1 + 2 + 3)",
+        "pass1_only (sigma > split)",
+        "refine_only (sigma <= split)",
+    ]
+
+    @classmethod
+    def define_schema(cls):
+        loras = ["none"] + folder_paths.get_filename_list("loras")
+        return io.Schema(
+            node_id="MiniMaxH3MultiBypassLoRA",
+            display_name="MiniMax H3 Multi-Bypass LoRA Stack",
+            category=CATEGORY,
+            description=(
+                "Stacks up to 4 Bypass LoRAs cleanly (and can be chained with additional Multi-Bypass LoRA nodes "
+                "or native LoraLoaderBypassModelOnly without overwriting). Uses chunked in-place addmm_ for 0s UNET "
+                "reload on INT8 ConvRot models and optional pass scoping (All Passes / Pass 1 Only / Pass 2-3 Only)."
+            ),
+            inputs=[
+                io.Model.Input("model"),
+                io.Combo.Input("lora_1", options=loras, default="none", tooltip="First Bypass LoRA (e.g. Anime / Style / Character LoRA)."),
+                io.Float.Input("strength_1", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("lora_2", options=loras, default="none", tooltip="Second Bypass LoRA stacked on top of LoRA 1."),
+                io.Float.Input("strength_2", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("lora_3", options=loras, default="none", tooltip="Third Bypass LoRA stacked cleanly."),
+                io.Float.Input("strength_3", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("lora_4", options=loras, default="none", tooltip="Fourth Bypass LoRA stacked cleanly."),
+                io.Float.Input("strength_4", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input(
+                    "apply_to",
+                    options=cls.APPLY_SCOPES,
+                    default="all_passes (Pass 1 + 2 + 3)",
+                    tooltip=(
+                        "all_passes: active in Pass 1, Pass 2, and Pass 3 (best for Anime/Style/Character LoRAs). "
+                        "pass1_only: active only when start_sigma > split_sigma (e.g. 0.90 = Pass 1 only; 0.75 = Pass 1 + 2). "
+                        "refine_only: active only when start_sigma <= split_sigma (Pass 2/3)."
+                    ),
+                ),
+                io.Float.Input(
+                    "split_sigma",
+                    default=0.90,
+                    min=0.10,
+                    max=0.99,
+                    step=0.02,
+                    optional=True,
+                    tooltip="Sigma boundary when apply_to is pass1_only or refine_only (0.90 separates Pass 1 from Pass 2/3; 0.75 separates Pass 1+2 from Pass 3).",
+                ),
+            ],
+            outputs=[
+                io.Model.Output(display_name="MODEL"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        model,
+        lora_1="none",
+        strength_1=1.0,
+        lora_2="none",
+        strength_2=1.0,
+        lora_3="none",
+        strength_3=1.0,
+        lora_4="none",
+        strength_4=1.0,
+        apply_to="all_passes (Pass 1 + 2 + 3)",
+        split_sigma=0.90,
+    ):
+        _install_fast_bypass_lora_patch()
+        pairs = [
+            (lora_1, strength_1),
+            (lora_2, strength_2),
+            (lora_3, strength_3),
+            (lora_4, strength_4),
+        ]
+        active = [(name, float(st)) for name, st in pairs if name and name != "none" and abs(float(st)) > 1e-6]
+        if not active:
+            return io.NodeOutput(model)
+
+        if str(apply_to).startswith("pass1_only"):
+            gate_mode = "gt"
+        elif str(apply_to).startswith("refine_only"):
+            gate_mode = "le"
+        else:
+            gate_mode = None
+
+        key_map = comfy.lora.model_lora_keys_unet(model.model, {})
+        specs = []
+        for name, st in active:
+            loaded = comfy.lora.load_lora(_load_cached_lora_sd(name), key_map)
+            specs.append((loaded, st, gate_mode, float(split_sigma)))
+        out_model, matched = _append_bypass_lora_stack(model, specs)
+        logging.info(
+            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%s, %d matched weights): %s",
+            len(active),
+            apply_to,
+            len(matched),
+            ", ".join(f"{n}@{s:g}" for n, s in active),
+        )
+        return io.NodeOutput(out_model)
+
+
 class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
+        _install_fast_bypass_lora_patch()
         return [
             MiniMaxH3TemporalUpscaler,
             MiniMaxH3CropMotionWindow,
@@ -2797,6 +3134,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3MergeMotionWindow,
             MiniMaxH3TemporalVAEDecode,
             MiniMaxH3FastPatch,
+            MiniMaxH3MultiBypassLoRA,
             MiniMaxH3ICUpscaleCondition,
         ]
 
