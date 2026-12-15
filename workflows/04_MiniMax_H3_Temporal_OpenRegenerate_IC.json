@@ -8,12 +8,12 @@
       "id": 1,
       "type": "PrimitiveBoolean",
       "pos": [
-        20,
-        45
+        35,
+        75
       ],
       "size": [
-        420,
-        60
+        450,
+        68
       ],
       "flags": {},
       "order": 0,
@@ -56,12 +56,12 @@
       "id": 2,
       "type": "Fast Groups Bypasser (rgthree)",
       "pos": [
-        20,
-        130
+        35,
+        193
       ],
       "size": [
-        420,
-        210
+        450,
+        215
       ],
       "flags": {},
       "order": 1,
@@ -90,12 +90,12 @@
       "id": 3,
       "type": "Fast Groups Bypasser (rgthree)",
       "pos": [
-        20,
-        365
+        35,
+        458
       ],
       "size": [
-        420,
-        220
+        450,
+        215
       ],
       "flags": {},
       "order": 2,
@@ -124,12 +124,12 @@
       "id": 4,
       "type": "MarkdownNote",
       "pos": [
-        20,
-        610
+        35,
+        723
       ],
       "size": [
-        420,
-        560
+        450,
+        580
       ],
       "flags": {},
       "order": 3,
@@ -141,7 +141,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs (e.g. Anime + Character + Style) in one node (or chain multiple nodes) with `0s` reload on INT8 ConvRot. Choose `all_passes`, `pass1_only`, or `refine_only`, and 1-click toggle the whole stack from the Control Panel."
+        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) — `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -150,12 +150,12 @@
       "id": 5,
       "type": "PrimitiveStringMultiline",
       "pos": [
-        490,
-        45
+        660,
+        75
       ],
       "size": [
-        560,
-        220
+        760,
+        240
       ],
       "flags": {},
       "order": 4,
@@ -195,12 +195,12 @@
       "id": 6,
       "type": "ResolutionSelector",
       "pos": [
-        490,
-        290
+        660,
+        365
       ],
       "size": [
-        270,
-        130
+        355,
+        145
       ],
       "flags": {},
       "order": 5,
@@ -282,12 +282,12 @@
       "id": 7,
       "type": "PrimitiveFloat",
       "pos": [
-        780,
-        290
+        1065,
+        365
       ],
       "size": [
-        270,
-        58
+        355,
+        68
       ],
       "flags": {},
       "order": 6,
@@ -328,12 +328,12 @@
       "id": 8,
       "type": "ComfyMathExpression",
       "pos": [
-        780,
-        368
+        1065,
+        468
       ],
       "size": [
-        270,
-        82
+        355,
+        92
       ],
       "flags": {
         "collapsed": true
@@ -402,12 +402,12 @@
       "id": 9,
       "type": "LoadImage",
       "pos": [
-        490,
-        520
+        660,
+        710
       ],
       "size": [
-        265,
-        320
+        335,
+        330
       ],
       "flags": {},
       "order": 7,
@@ -464,12 +464,12 @@
       "id": 10,
       "type": "LoadImage",
       "pos": [
-        785,
-        520
+        1105,
+        710
       ],
       "size": [
-        265,
-        320
+        335,
+        330
       ],
       "flags": {},
       "order": 8,
@@ -526,12 +526,12 @@
       "id": 11,
       "type": "LoadImage",
       "pos": [
-        490,
-        905
+        660,
+        1225
       ],
       "size": [
-        265,
-        320
+        335,
+        330
       ],
       "flags": {},
       "order": 9,
@@ -586,12 +586,12 @@
       "id": 12,
       "type": "LoadAudio",
       "pos": [
-        785,
-        905
+        1105,
+        1225
       ],
       "size": [
-        265,
-        200
+        335,
+        220
       ],
       "flags": {},
       "order": 10,
@@ -649,12 +649,12 @@
       "id": 13,
       "type": "CLIPLoaderGGUF",
       "pos": [
-        1110,
-        45
+        1620,
+        75
       ],
       "size": [
-        380,
-        82
+        430,
+        90
       ],
       "flags": {},
       "order": 11,
@@ -703,12 +703,12 @@
       "id": 14,
       "type": "VAELoader",
       "pos": [
-        1110,
-        152
+        1620,
+        210
       ],
       "size": [
-        380,
-        58
+        430,
+        66
       ],
       "flags": {},
       "order": 12,
@@ -750,12 +750,12 @@
       "id": 15,
       "type": "VAELoader",
       "pos": [
-        1110,
-        235
+        1620,
+        321
       ],
       "size": [
-        380,
-        58
+        430,
+        66
       ],
       "flags": {},
       "order": 13,
@@ -795,12 +795,12 @@
       "id": 16,
       "type": "UNETLoader",
       "pos": [
-        1110,
-        370
+        1620,
+        572
       ],
       "size": [
-        380,
-        82
+        430,
+        90
       ],
       "flags": {},
       "order": 14,
@@ -849,12 +849,12 @@
       "id": 17,
       "type": "MiniMaxH3ImageToVideo",
       "pos": [
-        1110,
-        475
+        1620,
+        707
       ],
       "size": [
-        380,
-        215
+        430,
+        235
       ],
       "flags": {},
       "order": 22,
@@ -957,12 +957,12 @@
       "id": 18,
       "type": "UNETLoader",
       "pos": [
-        1110,
-        770
+        1620,
+        1127
       ],
       "size": [
-        380,
-        82
+        430,
+        90
       ],
       "flags": {},
       "order": 15,
@@ -1011,12 +1011,12 @@
       "id": 19,
       "type": "MiniMaxH3ReferenceToVideo",
       "pos": [
-        1110,
-        875
+        1620,
+        1262
       ],
       "size": [
-        380,
-        455
+        430,
+        475
       ],
       "flags": {},
       "order": 23,
@@ -1199,12 +1199,12 @@
       "id": 20,
       "type": "ComfySwitchNode",
       "pos": [
-        1550,
-        45
+        2230,
+        75
       ],
       "size": [
-        360,
-        86
+        430,
+        92
       ],
       "flags": {},
       "order": 21,
@@ -1257,12 +1257,12 @@
       "id": 21,
       "type": "ComfySwitchNode",
       "pos": [
-        1550,
-        155
+        2230,
+        212
       ],
       "size": [
-        360,
-        86
+        430,
+        92
       ],
       "flags": {},
       "order": 25,
@@ -1316,12 +1316,12 @@
       "id": 22,
       "type": "ComfySwitchNode",
       "pos": [
-        1550,
-        265
+        2230,
+        349
       ],
       "size": [
-        360,
-        86
+        430,
+        92
       ],
       "flags": {},
       "order": 26,
@@ -1375,12 +1375,12 @@
       "id": 23,
       "type": "MiniMaxH3FastPatch",
       "pos": [
-        1550,
-        380
+        2230,
+        486
       ],
       "size": [
-        360,
-        420
+        430,
+        430
       ],
       "flags": {},
       "order": 16,
@@ -1529,12 +1529,12 @@
       "id": 28,
       "type": "BasicGuider",
       "pos": [
-        1970,
-        45
+        2840,
+        75
       ],
       "size": [
-        340,
-        66
+        410,
+        72
       ],
       "flags": {},
       "order": 33,
@@ -1573,12 +1573,12 @@
       "id": 29,
       "type": "MiniMaxH3UpscaleSchedule",
       "pos": [
-        1970,
-        135
+        2840,
+        195
       ],
       "size": [
-        340,
-        135
+        410,
+        145
       ],
       "flags": {},
       "order": 34,
@@ -1654,12 +1654,12 @@
       "id": 30,
       "type": "KSamplerSelect",
       "pos": [
-        1970,
-        295
+        2840,
+        388
       ],
       "size": [
-        340,
-        60
+        410,
+        66
       ],
       "flags": {},
       "order": 16,
@@ -1698,12 +1698,12 @@
       "id": 31,
       "type": "RandomNoise",
       "pos": [
-        1970,
-        380
+        2840,
+        502
       ],
       "size": [
-        340,
-        82
+        410,
+        90
       ],
       "flags": {},
       "order": 17,
@@ -1743,12 +1743,12 @@
       "id": 32,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        1970,
-        485
+        2840,
+        640
       ],
       "size": [
-        340,
-        135
+        410,
+        145
       ],
       "flags": {},
       "order": 35,
@@ -1812,12 +1812,12 @@
       "id": 35,
       "type": "MiniMaxH3DMADReNoiseSampler",
       "pos": [
-        2370,
-        695
+        3890,
+        388
       ],
       "size": [
-        370,
-        62
+        400,
+        70
       ],
       "flags": {},
       "order": 18,
@@ -1855,12 +1855,12 @@
       "id": 36,
       "type": "MiniMaxH3TemporalUpscaler",
       "pos": [
-        2370,
-        45
+        3430,
+        75
       ],
       "size": [
-        370,
-        250
+        410,
+        310
       ],
       "flags": {},
       "order": 36,
@@ -2043,12 +2043,12 @@
       "id": 37,
       "type": "MiniMaxH3UpscaleSchedule",
       "pos": [
-        2370,
-        445
+        3890,
+        75
       ],
       "size": [
-        370,
-        135
+        400,
+        145
       ],
       "flags": {},
       "order": 38,
@@ -2128,12 +2128,12 @@
       "id": 38,
       "type": "BasicGuider",
       "pos": [
-        2370,
-        605
+        3890,
+        268
       ],
       "size": [
-        370,
-        66
+        400,
+        72
       ],
       "flags": {},
       "order": 39,
@@ -2172,12 +2172,12 @@
       "id": 39,
       "type": "RandomNoise",
       "pos": [
-        2370,
-        780
+        3890,
+        506
       ],
       "size": [
-        370,
-        82
+        400,
+        90
       ],
       "flags": {},
       "order": 19,
@@ -2218,12 +2218,12 @@
       "id": 40,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        2370,
-        885
+        3890,
+        644
       ],
       "size": [
-        370,
-        135
+        400,
+        145
       ],
       "flags": {},
       "order": 40,
@@ -2286,12 +2286,12 @@
       "id": 41,
       "type": "MiniMaxH3TemporalVAEDecode",
       "pos": [
-        3250,
-        45
+        5520,
+        75
       ],
       "size": [
-        360,
-        130
+        415,
+        145
       ],
       "flags": {},
       "order": 41,
@@ -2371,12 +2371,12 @@
       "id": 42,
       "type": "VAEDecodeAudio",
       "pos": [
-        3250,
-        200
+        5520,
+        268
       ],
       "size": [
-        360,
-        66
+        415,
+        72
       ],
       "flags": {},
       "order": 37,
@@ -2415,12 +2415,12 @@
       "id": 43,
       "type": "RTXVideoSuperResolution",
       "pos": [
-        3250,
-        340
+        5520,
+        525
       ],
       "size": [
-        360,
-        130
+        415,
+        145
       ],
       "flags": {},
       "order": 42,
@@ -2484,12 +2484,12 @@
       "id": 44,
       "type": "CreateVideo",
       "pos": [
-        3250,
-        540
+        5520,
+        855
       ],
       "size": [
-        360,
-        155
+        415,
+        165
       ],
       "flags": {},
       "order": 43,
@@ -2586,12 +2586,12 @@
       "id": 45,
       "type": "SaveVideo",
       "pos": [
-        3250,
-        720
+        5520,
+        1070
       ],
       "size": [
-        360,
-        340
+        415,
+        350
       ],
       "flags": {},
       "order": 44,
@@ -2665,12 +2665,12 @@
       "id": 46,
       "type": "MiniMaxH3CropMotionWindow",
       "pos": [
-        2370,
-        320
+        3430,
+        440
       ],
       "size": [
-        370,
-        100
+        410,
+        120
       ],
       "flags": {},
       "order": 37,
@@ -2748,12 +2748,12 @@
       "id": 47,
       "type": "MiniMaxH3MergeMotionWindow",
       "pos": [
-        2370,
-        1045
+        3430,
+        615
       ],
       "size": [
-        370,
-        86
+        410,
+        100
       ],
       "flags": {},
       "order": 41,
@@ -2798,12 +2798,12 @@
       "id": 53,
       "type": "MarkdownNote",
       "pos": [
-        1550,
-        825
+        2840,
+        895
       ],
       "size": [
-        360,
-        240
+        410,
+        270
       ],
       "flags": {},
       "order": 50,
@@ -2820,12 +2820,12 @@
       "id": 54,
       "type": "LatentUpscaleModelLoader",
       "pos": [
-        2800,
-        45
+        4470,
+        75
       ],
       "size": [
-        380,
-        58
+        415,
+        68
       ],
       "flags": {},
       "order": 40,
@@ -2861,12 +2861,12 @@
       "id": 55,
       "type": "MiniMaxH3LatentUpscaleWithModel",
       "pos": [
-        2800,
-        125
+        4470,
+        193
       ],
       "size": [
-        380,
-        106
+        415,
+        145
       ],
       "flags": {},
       "order": 41,
@@ -2921,12 +2921,12 @@
       "id": 48,
       "type": "MiniMaxH3ICUpscaleCondition",
       "pos": [
-        2800,
-        255
+        4470,
+        388
       ],
       "size": [
-        380,
-        240
+        415,
+        295
       ],
       "flags": {},
       "order": 42,
@@ -3043,12 +3043,12 @@
       "id": 56,
       "type": "LoraLoaderBypassModelOnly",
       "pos": [
-        2800,
-        520
+        4935,
+        75
       ],
       "size": [
-        380,
-        82
+        405,
+        96
       ],
       "flags": {},
       "order": 43,
@@ -3098,12 +3098,12 @@
       "id": 49,
       "type": "ManualSigmas",
       "pos": [
-        2800,
-        625
+        4935,
+        221
       ],
       "size": [
-        380,
-        78
+        405,
+        68
       ],
       "flags": {},
       "order": 44,
@@ -3139,12 +3139,12 @@
       "id": 50,
       "type": "BasicGuider",
       "pos": [
-        2800,
-        725
+        4935,
+        339
       ],
       "size": [
-        380,
-        66
+        405,
+        72
       ],
       "flags": {},
       "order": 45,
@@ -3180,12 +3180,12 @@
       "id": 52,
       "type": "KSamplerSelect",
       "pos": [
-        2800,
-        815
+        4935,
+        461
       ],
       "size": [
-        380,
-        58
+        405,
+        66
       ],
       "flags": {},
       "order": 46,
@@ -3221,12 +3221,12 @@
       "id": 51,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        2800,
-        895
+        4935,
+        577
       ],
       "size": [
-        380,
-        135
+        405,
+        145
       ],
       "flags": {},
       "order": 47,
@@ -3282,12 +3282,12 @@
       "id": 57,
       "type": "MarkdownNote",
       "pos": [
-        2800,
-        1050
+        4470,
+        733
       ],
       "size": [
-        380,
-        125
+        415,
+        165
       ],
       "flags": {},
       "order": 48,
@@ -3304,12 +3304,12 @@
       "id": 58,
       "type": "MiniMaxH3MultiBypassLoRA",
       "pos": [
-        1970,
-        710
+        2230,
+        1101
       ],
       "size": [
-        340,
-        365
+        430,
+        460
       ],
       "flags": {},
       "order": 17,
@@ -3337,6 +3337,14 @@
           "link": null
         },
         {
+          "name": "passes_1",
+          "type": "COMBO",
+          "widget": {
+            "name": "passes_1"
+          },
+          "link": null
+        },
+        {
           "name": "lora_2",
           "type": "COMBO",
           "widget": {
@@ -3349,6 +3357,14 @@
           "type": "FLOAT",
           "widget": {
             "name": "strength_2"
+          },
+          "link": null
+        },
+        {
+          "name": "passes_2",
+          "type": "COMBO",
+          "widget": {
+            "name": "passes_2"
           },
           "link": null
         },
@@ -3369,6 +3385,14 @@
           "link": null
         },
         {
+          "name": "passes_3",
+          "type": "COMBO",
+          "widget": {
+            "name": "passes_3"
+          },
+          "link": null
+        },
+        {
           "name": "lora_4",
           "type": "COMBO",
           "widget": {
@@ -3385,18 +3409,10 @@
           "link": null
         },
         {
-          "name": "apply_to",
+          "name": "passes_4",
           "type": "COMBO",
           "widget": {
-            "name": "apply_to"
-          },
-          "link": null
-        },
-        {
-          "name": "split_sigma",
-          "type": "FLOAT",
-          "widget": {
-            "name": "split_sigma"
+            "name": "passes_4"
           },
           "link": null
         }
@@ -3414,21 +3430,23 @@
           ]
         }
       ],
-      "title": "Multi-Bypass LoRA Stack (4 Slots, Chainable)",
+      "title": "Multi-Bypass LoRA Stack (4 Slots · Per-Pass)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
       "widgets_values": [
         "none",
         1.0,
-        "none",
-        1.0,
-        "none",
-        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
         "none",
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
-        0.9
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)"
       ]
     }
   ],
@@ -4089,8 +4107,8 @@
       "bounding": [
         0,
         0,
-        460,
-        1195
+        520,
+        1338
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -4100,10 +4118,10 @@
       "id": 2,
       "title": "1. Prompt, Resolution & Duration (17k+5)",
       "bounding": [
-        475,
+        625,
         0,
-        595,
-        470
+        830,
+        595
       ],
       "color": "#4e5e7a",
       "font_size": 22,
@@ -4113,10 +4131,10 @@
       "id": 3,
       "title": "A. Image 1 (I2V First / <Picture 1>)",
       "bounding": [
-        475,
-        480,
-        290,
-        380
+        625,
+        635,
+        405,
+        440
       ],
       "color": "#7c6a2d",
       "font_size": 18,
@@ -4126,10 +4144,10 @@
       "id": 4,
       "title": "B. Image 2 (FL2V Last / <Picture 2>)",
       "bounding": [
-        775,
-        480,
-        295,
-        380
+        1070,
+        635,
+        405,
+        440
       ],
       "color": "#7c6a2d",
       "font_size": 18,
@@ -4139,10 +4157,10 @@
       "id": 5,
       "title": "C. Image 3 (<Picture 3>)",
       "bounding": [
-        475,
-        870,
-        290,
-        375
+        625,
+        1150,
+        405,
+        440
       ],
       "color": "#7c6a2d",
       "font_size": 18,
@@ -4152,10 +4170,10 @@
       "id": 6,
       "title": "D. Ref Audio (<Audio 1>)",
       "bounding": [
-        775,
-        870,
-        295,
-        255
+        1070,
+        1150,
+        405,
+        330
       ],
       "color": "#7c6a2d",
       "font_size": 18,
@@ -4165,10 +4183,10 @@
       "id": 7,
       "title": "2. Shared Encoders & VAEs",
       "bounding": [
-        1090,
+        1585,
         0,
-        420,
-        315
+        500,
+        422
       ],
       "color": "#4e5e7a",
       "font_size": 22,
@@ -4178,10 +4196,10 @@
       "id": 8,
       "title": "FL2VA (T2V / I2V / FL2V)",
       "bounding": [
-        1090,
-        330,
-        420,
-        380
+        1585,
+        497,
+        500,
+        480
       ],
       "color": "#3f6e5c",
       "font_size": 20,
@@ -4191,10 +4209,10 @@
       "id": 9,
       "title": "REF2VA (Reference to Video)",
       "bounding": [
-        1090,
-        730,
-        420,
-        620
+        1585,
+        1052,
+        500,
+        720
       ],
       "color": "#6e4e7a",
       "font_size": 20,
@@ -4204,10 +4222,10 @@
       "id": 10,
       "title": "3. Routing, Fast Patch & OOM Guard",
       "bounding": [
-        1530,
+        2195,
         0,
-        400,
-        1090
+        500,
+        951
       ],
       "color": "#8a5a3b",
       "font_size": 22,
@@ -4217,10 +4235,10 @@
       "id": 17,
       "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
       "bounding": [
-        1950,
-        665,
-        380,
-        430
+        2195,
+        1026,
+        500,
+        570
       ],
       "color": "#8a5a3b",
       "font_size": 24,
@@ -4230,10 +4248,10 @@
       "id": 11,
       "title": "4. Pass 1 — Base Generation (384p)",
       "bounding": [
-        1950,
+        2805,
         0,
-        380,
-        645
+        480,
+        820
       ],
       "color": "#5a6b4e",
       "font_size": 22,
@@ -4243,10 +4261,10 @@
       "id": 12,
       "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
       "bounding": [
-        2350,
+        3395,
         0,
-        410,
-        1155
+        930,
+        824
       ],
       "color": "#8a5a3b",
       "font_size": 22,
@@ -4256,10 +4274,10 @@
       "id": 13,
       "title": "6. Pass 3 — OpenRegenerate-IC 768p/1080p (Native)",
       "bounding": [
-        2780,
+        4435,
         0,
-        420,
-        1190
+        940,
+        933
       ],
       "color": "#7a4e6b",
       "font_size": 22,
@@ -4269,10 +4287,10 @@
       "id": 14,
       "title": "7. Decode & Audio",
       "bounding": [
-        3230,
+        5485,
         0,
-        400,
-        290
+        485,
+        375
       ],
       "color": "#3f6e5c",
       "font_size": 22,
@@ -4282,10 +4300,10 @@
       "id": 15,
       "title": "8. RTX VSR (Optional, Bypassed)",
       "bounding": [
-        3230,
-        300,
-        400,
-        195
+        5485,
+        450,
+        485,
+        255
       ],
       "color": "#4e5e7a",
       "font_size": 20,
@@ -4295,10 +4313,10 @@
       "id": 16,
       "title": "9. Export MP4",
       "bounding": [
-        3230,
-        505,
-        400,
-        580
+        5485,
+        780,
+        485,
+        675
       ],
       "color": "#3f789e",
       "font_size": 22,

@@ -2071,6 +2071,8 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
     vid_shape = None
     if latent_shapes and len(latent_shapes) >= 1 and len(latent_shapes[0]) == 5:
         vid_shape = latent_shapes[0]
+    elif isinstance(latent_image, NestedTensor) and latent_image.tensors and latent_image.tensors[0].ndim == 5:
+        vid_shape = tuple(latent_image.tensors[0].shape)
     elif torch.is_tensor(latent_image) and latent_image.ndim == 5:
         vid_shape = tuple(latent_image.shape)
     if vid_shape is None:
@@ -2105,23 +2107,61 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
-_H3_ACTIVE_START_SIGMA = []
+_H3_ACTIVE_PASS_CONTEXT = []
+_H3_LAST_PASS1_AREA = [0]
 
 
-def _get_active_start_sigma():
-    return _H3_ACTIVE_START_SIGMA[-1] if _H3_ACTIVE_START_SIGMA else 1.0
+def _get_active_pass_context():
+    return _H3_ACTIVE_PASS_CONTEXT[-1] if _H3_ACTIVE_PASS_CONTEXT else (1, 1.0)
 
 
 def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     sigmas = kwargs.get("sigmas")
     if sigmas is None and len(args) > 3:
         sigmas = args[3]
+    latent_image = kwargs.get("latent_image")
+    if latent_image is None and len(args) > 1:
+        latent_image = args[1]
+    latent_shapes = kwargs.get("latent_shapes")
+    guider = getattr(sample_fn, "class_obj", None)
     start_sigma = float(sigmas[0].item()) if (torch.is_tensor(sigmas) and sigmas.numel() > 0) else 1.0
-    _H3_ACTIVE_START_SIGMA.append(start_sigma)
+    _, h_lat, w_lat, _, _, synced_ref_per_t = _estimate_h3_tokens(
+        latent_image, latent_shapes, getattr(guider, "conds", None) if guider is not None else None
+    )
+    lat_area = int(h_lat) * int(w_lat)
+    if start_sigma > 0.92:
+        pass_id = 1
+        if lat_area > 0:
+            _H3_LAST_PASS1_AREA[0] = lat_area
+    else:
+        p1_area = _H3_LAST_PASS1_AREA[0]
+        is_upscaled = (lat_area > int(p1_area * 1.25)) if p1_area > 0 else (lat_area > 2200)
+        pass_id = 3 if (is_upscaled or synced_ref_per_t > 0) else 2
+    _H3_ACTIVE_PASS_CONTEXT.append((pass_id, start_sigma))
     try:
         return sample_fn(*args, **kwargs)
     finally:
-        _H3_ACTIVE_START_SIGMA.pop()
+        _H3_ACTIVE_PASS_CONTEXT.pop()
+
+
+def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
+    if gate_mode is None or gate_mode == "all":
+        return True
+    if gate_mode == "p1":
+        return pass_id == 1
+    if gate_mode == "p2":
+        return pass_id == 2
+    if gate_mode == "p3":
+        return pass_id == 3
+    if gate_mode == "p12":
+        return pass_id in (1, 2)
+    if gate_mode == "p23":
+        return pass_id in (2, 3)
+    if gate_mode == "gt":
+        return start_sigma > split_sigma
+    if gate_mode == "le":
+        return start_sigma <= split_sigma
+    return True
 
 
 class _MultiBypassForwardHook:
@@ -2212,16 +2252,14 @@ class _MultiBypassForwardHook:
         entries = self.gpu_entries
         if not entries:
             return base_out
-        start_sigma = _get_active_start_sigma() if self.has_gated else 1.0
+        pass_id, start_sigma = _get_active_pass_context() if self.has_gated else (1, 1.0)
         x2 = None
         o2 = None
         n = 0
         for entry in entries:
             kind = entry[0]
             gate_mode = entry[-2]
-            if gate_mode == "gt" and not (start_sigma > entry[-1]):
-                continue
-            if gate_mode == "le" and not (start_sigma <= entry[-1]):
+            if gate_mode is not None and not _bypass_gate_allows(gate_mode, entry[-1], pass_id, start_sigma):
                 continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
@@ -3019,13 +3057,25 @@ class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
 
 
 class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
-    """Stack up to 4 Bypass LoRAs (chainable) with fast in-place addmm_, pass gating, and zero overwrite."""
+    """Stack up to 4 Bypass LoRAs (chainable) with per-LoRA pass selection, fast in-place addmm_, and zero overwrite."""
 
-    APPLY_SCOPES = [
+    PASS_SCOPES = [
         "all_passes (Pass 1 + 2 + 3)",
-        "pass1_only (sigma > split)",
-        "refine_only (sigma <= split)",
+        "pass1_only",
+        "pass1_and_pass2",
+        "pass2_only",
+        "pass3_only",
+        "pass2_and_pass3",
     ]
+
+    _SCOPE_TO_GATE = {
+        "all_passes (Pass 1 + 2 + 3)": None,
+        "pass1_only": "p1",
+        "pass1_and_pass2": "p12",
+        "pass2_only": "p2",
+        "pass3_only": "p3",
+        "pass2_and_pass3": "p23",
+    }
 
     @classmethod
     def define_schema(cls):
@@ -3035,39 +3085,24 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
             display_name="MiniMax H3 Multi-Bypass LoRA Stack",
             category=CATEGORY,
             description=(
-                "Stacks up to 4 Bypass LoRAs cleanly (and can be chained with additional Multi-Bypass LoRA nodes "
-                "or native LoraLoaderBypassModelOnly without overwriting). Uses chunked in-place addmm_ for 0s UNET "
-                "reload on INT8 ConvRot models and optional pass scoping (All Passes / Pass 1 Only / Pass 2-3 Only)."
+                "Stacks up to 4 Bypass LoRAs cleanly with independent per-LoRA pass selection (All Passes, Pass 1 Only, "
+                "Pass 1+2, Pass 2 Only, Pass 3 Only, or Pass 2+3). Chainable with additional Multi-Bypass LoRA nodes "
+                "or native LoraLoaderBypassModelOnly without overwriting, using chunked in-place addmm_ (0s UNET reload)."
             ),
             inputs=[
                 io.Model.Input("model"),
-                io.Combo.Input("lora_1", options=loras, default="none", tooltip="First Bypass LoRA (e.g. Anime / Style / Character LoRA)."),
+                io.Combo.Input("lora_1", options=loras, default="none", tooltip="LoRA 1 (e.g. Singularity, Anime, Style, or Character LoRA)."),
                 io.Float.Input("strength_1", default=1.0, min=-2.0, max=2.0, step=0.05),
-                io.Combo.Input("lora_2", options=loras, default="none", tooltip="Second Bypass LoRA stacked on top of LoRA 1."),
+                io.Combo.Input("passes_1", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 1 applies to (e.g. pass1_only for Singularity, all_passes for Anime)."),
+                io.Combo.Input("lora_2", options=loras, default="none", tooltip="LoRA 2 stacked cleanly on top of LoRA 1."),
                 io.Float.Input("strength_2", default=1.0, min=-2.0, max=2.0, step=0.05),
-                io.Combo.Input("lora_3", options=loras, default="none", tooltip="Third Bypass LoRA stacked cleanly."),
+                io.Combo.Input("passes_2", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 2 applies to."),
+                io.Combo.Input("lora_3", options=loras, default="none", tooltip="LoRA 3 stacked cleanly."),
                 io.Float.Input("strength_3", default=1.0, min=-2.0, max=2.0, step=0.05),
-                io.Combo.Input("lora_4", options=loras, default="none", tooltip="Fourth Bypass LoRA stacked cleanly."),
+                io.Combo.Input("passes_3", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 3 applies to."),
+                io.Combo.Input("lora_4", options=loras, default="none", tooltip="LoRA 4 stacked cleanly."),
                 io.Float.Input("strength_4", default=1.0, min=-2.0, max=2.0, step=0.05),
-                io.Combo.Input(
-                    "apply_to",
-                    options=cls.APPLY_SCOPES,
-                    default="all_passes (Pass 1 + 2 + 3)",
-                    tooltip=(
-                        "all_passes: active in Pass 1, Pass 2, and Pass 3 (best for Anime/Style/Character LoRAs). "
-                        "pass1_only: active only when start_sigma > split_sigma (e.g. 0.90 = Pass 1 only; 0.75 = Pass 1 + 2). "
-                        "refine_only: active only when start_sigma <= split_sigma (Pass 2/3)."
-                    ),
-                ),
-                io.Float.Input(
-                    "split_sigma",
-                    default=0.90,
-                    min=0.10,
-                    max=0.99,
-                    step=0.02,
-                    optional=True,
-                    tooltip="Sigma boundary when apply_to is pass1_only or refine_only (0.90 separates Pass 1 from Pass 2/3; 0.75 separates Pass 1+2 from Pass 3).",
-                ),
+                io.Combo.Input("passes_4", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 4 applies to."),
             ],
             outputs=[
                 io.Model.Output(display_name="MODEL"),
@@ -3080,45 +3115,44 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         model,
         lora_1="none",
         strength_1=1.0,
+        passes_1="all_passes (Pass 1 + 2 + 3)",
         lora_2="none",
         strength_2=1.0,
+        passes_2="all_passes (Pass 1 + 2 + 3)",
         lora_3="none",
         strength_3=1.0,
+        passes_3="all_passes (Pass 1 + 2 + 3)",
         lora_4="none",
         strength_4=1.0,
-        apply_to="all_passes (Pass 1 + 2 + 3)",
-        split_sigma=0.90,
+        passes_4="all_passes (Pass 1 + 2 + 3)",
     ):
         _install_fast_bypass_lora_patch()
-        pairs = [
-            (lora_1, strength_1),
-            (lora_2, strength_2),
-            (lora_3, strength_3),
-            (lora_4, strength_4),
+        slots = [
+            (lora_1, strength_1, passes_1),
+            (lora_2, strength_2, passes_2),
+            (lora_3, strength_3, passes_3),
+            (lora_4, strength_4, passes_4),
         ]
-        active = [(name, float(st)) for name, st in pairs if name and name != "none" and abs(float(st)) > 1e-6]
+        active = [
+            (name, float(st), str(scope))
+            for name, st, scope in slots
+            if name and name != "none" and abs(float(st)) > 1e-6
+        ]
         if not active:
             return io.NodeOutput(model)
 
-        if str(apply_to).startswith("pass1_only"):
-            gate_mode = "gt"
-        elif str(apply_to).startswith("refine_only"):
-            gate_mode = "le"
-        else:
-            gate_mode = None
-
         key_map = comfy.lora.model_lora_keys_unet(model.model, {})
         specs = []
-        for name, st in active:
+        for name, st, scope in active:
             loaded = comfy.lora.load_lora(_load_cached_lora_sd(name), key_map)
-            specs.append((loaded, st, gate_mode, float(split_sigma)))
+            gate_mode = cls._SCOPE_TO_GATE.get(scope, None)
+            specs.append((loaded, st, gate_mode, 0.90))
         out_model, matched = _append_bypass_lora_stack(model, specs)
         logging.info(
-            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%s, %d matched weights): %s",
+            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%d matched weights): %s",
             len(active),
-            apply_to,
             len(matched),
-            ", ".join(f"{n}@{s:g}" for n, s in active),
+            ", ".join(f"{n}@{s:g}[{sc.split(' ')[0]}]" for n, s, sc in active),
         )
         return io.NodeOutput(out_model)
 
