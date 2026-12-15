@@ -184,59 +184,98 @@ def _stretch_audio_latent(src_audio, holds, target_len):
     return src_audio.index_select(-1, lo_dev).lerp(src_audio.index_select(-1, hi_dev), weight)
 
 
+def _step_motion_scores(diff_map):
+    """Return (sustained, burst) motion scores from a spatial L2 latent-delta map."""
+    flat = diff_map.flatten()
+    q50 = float(torch.quantile(flat, 0.50))
+    q98 = float(torch.quantile(flat, 0.98))
+    q995 = float(torch.quantile(flat, 0.995))
+    floor = min(q50, 0.38)
+    sustained = max(0.0, q98 - floor)
+    burst = max(sustained, 0.80 * sustained + 0.20 * max(0.0, q995 - floor))
+    return sustained, burst
+
+
 def _auto_block_metrics(video):
     """Measure per-block sustained foreground motion, peak burst, and global mean velocity."""
     vid = video.detach().float()
     token_count = vid.shape[2]
     world_len = (token_count - 2) // 5 * 17 + 5
     block_count = (token_count - 2) // 5 + 1
+    sustained_lists = [[] for _ in range(block_count)]
+    burst_lists = [[] for _ in range(block_count)]
+    internal_gmeans = [0.0] * block_count
+    seam_gmeans = [[] for _ in range(block_count)]
+
+    for block_idx in range(block_count - 1):
+        base = 5 * block_idx
+        diff_4f = (vid[:, :, base + 2:base + 5] - vid[:, :, base + 1:base + 4]).pow(2).mean(dim=1).sqrt()
+        for step in range(3):
+            sust, burst = _step_motion_scores(diff_4f[:, step])
+            sustained_lists[block_idx].append(sust)
+            burst_lists[block_idx].append(burst)
+        internal_gmeans[block_idx] = float(diff_4f.mean())
+
+    for block_idx in range(1, block_count):
+        base = 5 * block_idx
+        diff_seam = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
+        seam_sust, seam_burst = _step_motion_scores(diff_seam)
+        seam_mean = float(diff_seam.mean())
+        if block_idx < block_count - 1:
+            prev_tail = sustained_lists[block_idx - 1][-1]
+            next_head = sustained_lists[block_idx][0]
+            denom = max(prev_tail, next_head) + 0.08
+            w_prev = min(1.0, (prev_tail + 0.08) / denom)
+            w_next = min(1.0, (next_head + 0.08) / denom)
+            sustained_lists[block_idx - 1].append(seam_sust * w_prev)
+            burst_lists[block_idx - 1].append(seam_burst * w_prev)
+            seam_gmeans[block_idx - 1].append(seam_mean * w_prev)
+            sustained_lists[block_idx].append(seam_sust * w_next)
+            burst_lists[block_idx].append(seam_burst * w_next)
+            seam_gmeans[block_idx].append(seam_mean * w_next)
+        else:
+            sustained_lists[block_idx - 1].append(seam_sust)
+            burst_lists[block_idx - 1].append(seam_burst)
+            seam_gmeans[block_idx - 1].append(seam_mean)
+            sustained_lists[block_idx].append(seam_sust)
+            burst_lists[block_idx].append(seam_burst)
+            internal_gmeans[block_idx] = seam_mean
+
+    if block_count == 1:
+        if token_count >= 2:
+            diff_tail = (vid[:, :, 1:2] - vid[:, :, 0:1]).pow(2).mean(dim=1).sqrt() * (4.0 / 2.5)
+            tail_sust, tail_burst = _step_motion_scores(diff_tail)
+            sustained_lists[0].append(tail_sust)
+            burst_lists[0].append(tail_burst)
+            internal_gmeans[0] = float(diff_tail.mean())
+        else:
+            return world_len, [0.0], [0.0], [0.0]
+
     scores, peak_steps, global_means = [], [], []
     for block_idx in range(block_count):
-        base = 5 * block_idx
-        if block_idx < block_count - 1:
-            diff_4f = (vid[:, :, base + 2:base + 5] - vid[:, :, base + 1:base + 4]).pow(2).mean(dim=1).sqrt()
-            step_scores = [
-                float(torch.quantile(diff_4f[:, step].flatten(), 0.98) - torch.quantile(diff_4f[:, step].flatten(), 0.50))
-                for step in range(3)
-            ]
-            # Also measure the cross-boundary 4f-to-4f transition (base-1 -> base+1, 5-frame span) so fast
-            # motion right across a 17-frame block seam is caught without introducing 1f-vs-4f VAE bias.
-            if block_idx > 0:
-                diff_seam = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
-                seam_flat = diff_seam.flatten()
-                step_scores.append(float(torch.quantile(seam_flat, 0.98) - torch.quantile(seam_flat, 0.50)))
-                gmean = float(0.75 * diff_4f.mean() + 0.25 * diff_seam.mean())
-            else:
-                gmean = float(diff_4f.mean())
-            excess = sorted(step_scores, reverse=True)
-            peak_steps.append(excess[0])
-            scores.append(0.60 * excess[0] + 0.40 * excess[1])
-            global_means.append(gmean)
+        s_sorted = sorted(sustained_lists[block_idx], reverse=True)
+        b_sorted = sorted(burst_lists[block_idx], reverse=True)
+        if len(s_sorted) >= 2:
+            scores.append(0.60 * s_sorted[0] + 0.40 * s_sorted[1])
+        elif s_sorted:
+            scores.append(s_sorted[0])
         else:
-            if base == 0:
-                if token_count >= 2:
-                    diff_tail = (vid[:, :, 1:2] - vid[:, :, 0:1]).pow(2).mean(dim=1).sqrt() * (4.0 / 2.5)
-                else:
-                    scores.append(0.0)
-                    peak_steps.append(0.0)
-                    global_means.append(0.0)
-                    continue
-            else:
-                diff_tail = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
-            flat = diff_tail.flatten()
-            tail_score = float(torch.quantile(flat, 0.98) - torch.quantile(flat, 0.50))
-            peak_steps.append(tail_score)
-            scores.append(tail_score)
-            global_means.append(float(diff_tail.mean()))
+            scores.append(0.0)
+        peak_steps.append(b_sorted[0] if b_sorted else 0.0)
+        if seam_gmeans[block_idx]:
+            seam_avg = sum(seam_gmeans[block_idx]) / len(seam_gmeans[block_idx])
+            global_means.append(0.75 * internal_gmeans[block_idx] + 0.25 * seam_avg)
+        else:
+            global_means.append(internal_gmeans[block_idx])
     return world_len, scores, peak_steps, global_means
 
 
-def _auto_motion_windows(video, abs_thresh=0.45, rel_ratio=0.55):
+def _auto_motion_windows(video, abs_thresh=0.72, rel_ratio=0.65):
     """Detect high-motion 17-frame H3 blocks directly in latent space without VAE decode."""
     world_len, scores, peak_steps, global_means = _auto_block_metrics(video)
-    clip_peak = max(peak_steps) if peak_steps else 0.0
-    gate = max(abs_thresh, clip_peak * rel_ratio)
-    burst_gate = max(0.75, gate + 0.10)
+    clip_sust_peak = max(scores) if scores else 0.0
+    gate = max(abs_thresh, clip_sust_peak * rel_ratio)
+    burst_gate = max(0.84, gate + 0.10)
     windows = []
     last_block = len(scores) - 1
     for block_idx, (score, peak_step, gmean) in enumerate(zip(scores, peak_steps, global_means)):
@@ -255,16 +294,16 @@ def _auto_motion_windows(video, abs_thresh=0.45, rel_ratio=0.55):
 
 
 def _auto_adaptive_block_dilations(
-    video, low_thresh=0.45, high_thresh=0.82, rel_ratio=0.55, max_dilation=4, mid_thresh=0.65
+    video, low_thresh=0.72, high_thresh=0.87, rel_ratio=0.65, max_dilation=4, mid_thresh=0.82
 ):
     """Assign 1x (calm), 2x (moderate), 3x (fast), and optionally 4x (extreme) per 17-frame block."""
     world_len, scores, peak_steps, global_means = _auto_block_metrics(video)
-    clip_peak = max(peak_steps) if peak_steps else 0.0
-    low_gate = max(low_thresh, clip_peak * rel_ratio)
+    clip_sust_peak = max(scores) if scores else 0.0
+    low_gate = max(low_thresh, clip_sust_peak * rel_ratio)
     if max_dilation >= 4:
-        mid_base = 0.65 if mid_thresh is None else mid_thresh
+        mid_base = 0.82 if mid_thresh is None else mid_thresh
         mid_gate = max(mid_base, low_gate + 0.08)
-        high_gate = max(high_thresh, mid_gate + 0.12)
+        high_gate = max(high_thresh, mid_gate + 0.05)
     else:
         mid_gate = None
         high_gate = max(high_thresh, low_gate + 0.10)
@@ -717,9 +756,9 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         ):
             max_dil = 4 if "4x" in motion_mode else 3
             is_bursts = "bursts" in motion_mode
-            low_thresh = 0.58 if is_bursts else 0.45
-            mid_thresh = (0.72 if is_bursts else 0.65) if max_dil >= 4 else None
-            high_thresh = (0.85 if is_bursts else 0.82) if max_dil >= 4 else 0.75
+            low_thresh = 0.76 if is_bursts else 0.72
+            mid_thresh = (0.85 if is_bursts else 0.82) if max_dil >= 4 else None
+            high_thresh = (0.88 if is_bursts else 0.87) if max_dil >= 4 else 0.84
             if extra:
                 parts = [p.strip() for p in extra.split(",") if p.strip()]
                 try:
@@ -752,7 +791,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 )
         elif motion_mode in ("auto_2x", "auto_3x", "auto_4x"):
             dilation = int(motion_mode[-2])
-            abs_thresh = 0.45
+            abs_thresh = 0.72
             if extra:
                 try:
                     abs_thresh = float(extra)
@@ -1934,6 +1973,8 @@ class _H3DiffusionCache:
                 "prev_in": None,
                 "prev_res": None,
                 "cached_sigma": None,
+                "prev2_res_cpu": None,
+                "prev2_sigma": None,
                 "accum_l1": 0.0,
                 "consec": 0,
                 "last_sigma": None,
@@ -1957,8 +1998,8 @@ class _H3DiffusionCache:
         layout_sig = (tuple(h.shape), h.dtype, target_ranges)
         if st["layout_sig"] != layout_sig or (st["last_sigma"] is not None and sigma > st["last_sigma"] + 1e-4):
             st.update(
-                prev_in=None, prev_res=None, cached_sigma=None, accum_l1=0.0,
-                consec=0, last_sigma=None, layout_sig=layout_sig,
+                prev_in=None, prev_res=None, cached_sigma=None, prev2_res_cpu=None,
+                prev2_sigma=None, accum_l1=0.0, consec=0, last_sigma=None, layout_sig=layout_sig,
             )
         st["last_sigma"] = sigma
 
@@ -2023,20 +2064,38 @@ class _H3DiffusionCache:
             st["consec"] += 1
             with comfy.model_prefetch.pause_malloc_graph():
                 out = h.clone()
+                pred_res = st["prev_res"]
+                t1 = st["cached_sigma"]
+                t2 = st["prev2_sigma"]
+                r2_cpu = st["prev2_res_cpu"]
+                if r2_cpu is not None and t1 is not None and t2 is not None and abs(t1 - t2) > 1e-5:
+                    dt_ratio = max(0.0, min(0.85, (t_base - t1) / (t1 - t2)))
+                    if dt_ratio > 1e-4:
+                        r1_f = pred_res.float()
+                        r2_f = r2_cpu.to(device=pred_res.device, dtype=torch.float32)
+                        pred_res = (r1_f + (0.50 * dt_ratio) * (r1_f - r2_f)).to(dtype=pred_res.dtype)
                 off = 0
                 for s, e in target_ranges:
                     n = e - s
-                    out[s:e] = out[s:e] + st["prev_res"][off:off + n].to(device=h.device, dtype=h.dtype)
+                    out[s:e] = out[s:e] + pred_res[off:off + n].to(device=h.device, dtype=h.dtype)
                     off += n
                 return out
 
         self.run_count += 1
         st["consec"] = 0
         st["accum_l1"] = 0.0
+        prev_res_old = st["prev_res"]
+        prev_sig_old = st["cached_sigma"]
         st["cached_sigma"] = t_base
         h_out = run_core(dm, h, t_emb, mod_segments, layout, transformer_options)
         with comfy.model_prefetch.pause_malloc_graph():
             out_pack = self._pack_ranges(h_out, target_ranges)
+            if prev_res_old is not None and prev_sig_old is not None and prev_sig_old > t_base + 1e-4:
+                st["prev2_res_cpu"] = prev_res_old.detach().to(device="cpu", dtype=torch.bfloat16)
+                st["prev2_sigma"] = prev_sig_old
+            else:
+                st["prev2_res_cpu"] = None
+                st["prev2_sigma"] = None
             st["prev_in"] = cur_in
             st["prev_res"] = out_pack - cur_in
         return h_out
@@ -2115,6 +2174,45 @@ def _get_active_pass_context():
     return _H3_ACTIVE_PASS_CONTEXT[-1] if _H3_ACTIVE_PASS_CONTEXT else (1, 1.0)
 
 
+def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t):
+    lat_area = int(h_lat) * int(w_lat)
+    if start_sigma > 0.92:
+        if lat_area > 0:
+            _H3_LAST_PASS1_AREA[0] = lat_area
+        return 1
+    p1_area = _H3_LAST_PASS1_AREA[0]
+    is_upscaled = (lat_area > int(p1_area * 1.25)) if p1_area > 0 else (lat_area > 2200)
+    return 3 if (is_upscaled or synced_ref_per_t > 0) else 2
+
+
+def _estimate_active_bypass_lora_gb(model_patcher, pass_id, start_sigma):
+    if model_patcher is None:
+        return 0.0
+    stack = getattr(model_patcher, "model_options", {}).get("_h3_bypass_lora_stack")
+    if not stack:
+        return 0.22 if getattr(model_patcher, "injections", None) else 0.0
+    total_bytes = 0
+    seen_adapters = set()
+    for _, adapter, strength, gate_mode, split_sigma in stack:
+        if abs(float(strength)) < 1e-6:
+            continue
+        if gate_mode is not None and not _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
+            continue
+        aid = id(adapter)
+        if aid in seen_adapters:
+            continue
+        seen_adapters.add(aid)
+        ws = getattr(adapter, "weights", None)
+        if isinstance(ws, (list, tuple)):
+            for w in ws:
+                if torch.is_tensor(w):
+                    # Cast to bf16/fp16 (2 bytes/elem) at inject time on quantized models
+                    total_bytes += int(w.numel()) * min(2, int(w.element_size()))
+        elif torch.is_tensor(ws):
+            total_bytes += int(ws.numel()) * min(2, int(ws.element_size()))
+    return total_bytes / (1024 ** 3)
+
+
 def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     sigmas = kwargs.get("sigmas")
     if sigmas is None and len(args) > 3:
@@ -2128,17 +2226,19 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     _, h_lat, w_lat, _, _, synced_ref_per_t = _estimate_h3_tokens(
         latent_image, latent_shapes, getattr(guider, "conds", None) if guider is not None else None
     )
-    lat_area = int(h_lat) * int(w_lat)
-    if start_sigma > 0.92:
-        pass_id = 1
-        if lat_area > 0:
-            _H3_LAST_PASS1_AREA[0] = lat_area
-    else:
-        p1_area = _H3_LAST_PASS1_AREA[0]
-        is_upscaled = (lat_area > int(p1_area * 1.25)) if p1_area > 0 else (lat_area > 2200)
-        pass_id = 3 if (is_upscaled or synced_ref_per_t > 0) else 2
+    pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+    hooks = None
+    if guider is not None and getattr(guider, "model_patcher", None) is not None:
+        hooks = guider.model_patcher.model_options.get("_h3_bypass_hooks")
     _H3_ACTIVE_PASS_CONTEXT.append((pass_id, start_sigma))
     try:
+        if hooks:
+            changed = False
+            for hk in hooks:
+                if hk.sync_for_pass(pass_id, start_sigma):
+                    changed = True
+            if changed:
+                model_management.soft_empty_cache()
         return sample_fn(*args, **kwargs)
     finally:
         _H3_ACTIVE_PASS_CONTEXT.pop()
@@ -2172,13 +2272,42 @@ class _MultiBypassForwardHook:
         # entries: list of (adapter, strength, gate_mode, split_sigma)
         self.entries = list(entries)
         self.has_gated = any(e[2] is not None for e in self.entries)
+        self.injected = False
+        self._compute_dtype = None
+        self._active_key = None
         self.original_forward = None
         self.original_force_forward = False
         self.gpu_entries = None
 
-    def inject(self):
-        if self.original_forward is not None:
+    def inject(self, compute_dtype=None):
+        if self.injected:
             return
+        self.injected = True
+        self._compute_dtype = compute_dtype
+        pass_id, start_sigma = _get_active_pass_context()
+        self.sync_for_pass(pass_id, start_sigma)
+
+    def sync_for_pass(self, pass_id, start_sigma):
+        if not self.injected:
+            return False
+        active_indices = tuple(
+            idx
+            for idx, (_, strength, gate_mode, split_sigma) in enumerate(self.entries)
+            if abs(float(strength)) >= 1e-6
+            and (gate_mode is None or _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma))
+        )
+        if active_indices == self._active_key:
+            return False
+
+        self.gpu_entries = None
+        if not active_indices:
+            if self.original_forward is not None:
+                self.module.forward = self.original_forward
+                self.module.comfy_force_forward = self.original_force_forward
+                self.original_forward = None
+            self._active_key = ()
+            return True
+
         import comfy.weight_adapter.bypass as _bypass_mod
         import comfy.weight_adapter.lora as _lora_mod
 
@@ -2188,10 +2317,13 @@ class _MultiBypassForwardHook:
             w_dt = self.module.weight.dtype
             if w_dt in (torch.float32, torch.float16, torch.bfloat16):
                 dtype = w_dt
+        if dtype is None and self._compute_dtype in (torch.float16, torch.bfloat16):
+            dtype = self._compute_dtype
 
         mod_info = _bypass_mod.get_module_type_info(self.module)
         prepared = []
-        for adapter, strength, gate_mode, split_sigma in self.entries:
+        for idx in active_indices:
+            adapter, strength, gate_mode, split_sigma = self.entries[idx]
             if (
                 isinstance(adapter, _lora_mod.LoRAAdapter)
                 and not mod_info["is_conv"]
@@ -2242,25 +2374,24 @@ class _MultiBypassForwardHook:
                 prepared.append(["generic", adp, gate_mode, split_sigma])
 
         self.gpu_entries = prepared
-        self.original_forward = self.module.forward
-        self.original_force_forward = getattr(self.module, "comfy_force_forward", False)
-        self.module.comfy_force_forward = True
-        self.module.forward = self._forward
+        if self.original_forward is None:
+            self.original_forward = self.module.forward
+            self.original_force_forward = getattr(self.module, "comfy_force_forward", False)
+            self.module.comfy_force_forward = True
+            self.module.forward = self._forward
+        self._active_key = active_indices
+        return True
 
     def _forward(self, x, *args, **kwargs):
         base_out = self.original_forward(x, *args, **kwargs)
         entries = self.gpu_entries
         if not entries:
             return base_out
-        pass_id, start_sigma = _get_active_pass_context() if self.has_gated else (1, 1.0)
         x2 = None
         o2 = None
         n = 0
         for entry in entries:
             kind = entry[0]
-            gate_mode = entry[-2]
-            if gate_mode is not None and not _bypass_gate_allows(gate_mode, entry[-1], pass_id, start_sigma):
-                continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
                 if up.dtype != x.dtype:
@@ -2286,12 +2417,13 @@ class _MultiBypassForwardHook:
         return base_out
 
     def eject(self):
-        if self.original_forward is None:
-            return
-        self.module.forward = self.original_forward
-        self.module.comfy_force_forward = self.original_force_forward
-        self.original_forward = None
+        if self.original_forward is not None:
+            self.module.forward = self.original_forward
+            self.module.comfy_force_forward = self.original_force_forward
+            self.original_forward = None
         self.gpu_entries = None
+        self.injected = False
+        self._active_key = None
 
 
 def _get_submodule_by_key(model, key):
@@ -2351,8 +2483,18 @@ def _append_bypass_lora_stack(model, loaded_specs):
 
     if hooks:
         def _inject_all(model_patcher):
+            comp_dt = getattr(getattr(model_patcher, "model", None), "manual_cast_dtype", None)
+            if comp_dt not in (torch.float16, torch.bfloat16):
+                try:
+                    md = model_patcher.model_dtype()
+                    if md in (torch.float16, torch.bfloat16):
+                        comp_dt = md
+                except Exception:
+                    comp_dt = None
+            if comp_dt not in (torch.float16, torch.bfloat16):
+                comp_dt = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
             for hk in hooks:
-                hk.inject()
+                hk.inject(compute_dtype=comp_dt)
 
         def _eject_all(model_patcher):
             for hk in hooks:
@@ -2363,6 +2505,7 @@ def _append_bypass_lora_stack(model, loaded_specs):
             [comfy.patcher_extension.PatcherInjection(inject=_inject_all, eject=_eject_all)],
         )
         m.model_options["_h3_bypass_lora_stack"] = prev_stack
+        m.model_options["_h3_bypass_hooks"] = hooks
         if has_gated:
             m.add_wrapper_with_key(
                 comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
@@ -2700,14 +2843,19 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         dev = getattr(guider.model_patcher, "load_device", None)
                         if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
                             vram_gb = torch.cuda.get_device_properties(dev).total_memory / (1024 ** 3)
-                        vram_scale = max(0.75, vram_gb / 8.0)
+                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+                        active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
+                        excess_lora_gb = max(0.0, active_lora_gb - 0.20)
+                        extra_res_gb = max(0.0, (model_management.extra_reserved_memory() / (1024 ** 3)) - 2.0)
+                        eff_vram_gb = max(4.0, vram_gb - excess_lora_gb * 1.15 - extra_res_gb)
+                        vram_scale = max(0.45, eff_vram_gb / 8.0)
                         has_active_lora = (
                             use_main
                             or (use_p2 and is_pass2)
-                            or bool(getattr(guider.model_patcher, "injections", None))
+                            or active_lora_gb > 0.01
                         )
                         dense_budget = int(28_000 * vram_scale)
-                        full_ctx_budget = int((54_000 if has_active_lora else 58_000) * vram_scale)
+                        full_ctx_budget = int((74_000 if has_active_lora else 78_000) * vram_scale)
                         drop_dense = (
                             total_tok > dense_budget
                             or (is_refine and total_tok >= max(8192, eff_min))
@@ -2751,7 +2899,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         if total_tok > full_ctx_budget and "context_handler" not in guider.model_options:
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
-                            win_budget = int((48_000 if has_active_lora else 52_000) * vram_scale)
+                            win_budget = int((68_000 if has_active_lora else 72_000) * vram_scale)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
@@ -2793,9 +2941,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
                                 added_ctx_handler = True
                                 logging.info(
-                                    "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d); "
+                                    "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d, active_lora=%.2f GB, eff_vram=%.1f GB); "
                                     "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df).",
-                                    total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget,
+                                    total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget, active_lora_gb, eff_vram_gb,
                                     win_t, ((win_t - 2) // 5) * 17 + 5, ov_t, ((ov_t - 2) // 5) * 17 + 5,
                                 )
                 try:

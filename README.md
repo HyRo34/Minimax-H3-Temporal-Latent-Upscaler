@@ -59,10 +59,11 @@ All three workflows live in [`workflows/`](workflows/):
 
 - **V2 Native `4x` Checkpoint (`DeGhostTemporalBridge`)**: Single-pass `4x` temporal expansion with multi-dilation de-ghosting, cleaner `1x` static preservation, and less face/torso melting than V1 or `2x2` cascading.
 - **Optimized Native-First OpenRegenerate-IC Upscaling**: Combines native `LatentUpscaleModelLoader`, `MiniMaxH3LatentUpscaleWithModel`, `LoraLoaderBypassModelOnly` (`0.70` natural film strength, `0s` UNET reload + bit-identical in-place `addmm_` bypass patch cutting `3+ GB` VRAM churn and `-10%` step time), `ManualSigmas` (`0.72, 0.36, 0.0` natural tone, zero over-baking/halos, `+1.4–1.5 dB` fidelity), `KSamplerSelect (euler)`, and `SamplerCustomAdvanced` with `MiniMax H3 OpenRegenerate-IC Prep` (preserves 100% of Pass-2 temporal de-smearing, continuous-ODE `fast_final_step` IC-ref drop cutting final step by `-39%`, auto `text_and_audio` Spark-Attn `8%`, and `ov_t = 2` time-synced `MiniMaxH3ContextWindows` — verified on `10s` `768p` and `5s` `1080p` on 8 GB VRAM).
-- **Spatial-Patch Guarded Diffusion Cache (`balanced`)**: Skips all 50 DiT blocks in CPU RAM (`0 GB` VRAM, `0` graph breaks) on safe middle steps (`9/12` NFEs on `beta 12`, `-24%` Pass-1 time) while using a `3×3` spatial-patch max-L1 guard so fast limbs and weapons never ghost.
+- **Camera-Shake-Aware Adaptive Motion Detector**: Subtracts only the static H3 VAE noise floor (`min(q50, 0.38)`), proportionally attributes cross-seam spikes, and blends localized `q995` bursts so fast slashes/impacts during camera shake reliably hit `4x` while calm trailing blocks stay `1x`.
+- **1st-Order Forecasting Diffusion Cache (`balanced`)**: Skips all 50 DiT blocks in CPU RAM (`0 GB` VRAM, `0` graph breaks) on safe middle steps (`9/12` NFEs on `beta 12`, `-24%` Pass-1 time) using damped 1st-order flow-time residual extrapolation and a `3×3` spatial-patch max-L1 guard so fast limbs and weapons stay crisp.
 - **True Full-Res I2V / FL2V Keyframe Anchoring**: Wire your full-res `first_frame` / `last_frame` + `vae` into Pass 3's `MiniMax H3 Temporal Upscaler` (or `MiniMax H3 OpenRegenerate-IC Prep`) to anchor `768p`/`1080p` directly to your crisp source photo (`+3.9 to +4.5 dB` PSNR across the entire clip).
 - **Synchronized Latent Guide Dilation**: Pass any guide video/AV latent into `guide_latent` (or share a `hold_map_override` across branches) to dilate it on the **exact same `hold_map` and `spatial_scale`** as your generation. Multi-frame `MiniMaxH3AddGuide` clips and full-length `Ref2V` video guides are also dilated automatically, and `MiniMaxH3CropMotionWindow` crops `guide_latent` onto the exact same motion window.
-- **Automatic 8 GB VRAM OOM Guard (`5s–10s` & `1080p` safe)**: Chunked SwiGLU MLP + sparse attention keep up to **`58K` tokens** (`54K` with Bypass IC LoRA) single-pass with zero WDDM thrashing, automatically engaging optimal minimal-overlap **`48K–52K` `MiniMaxH3ContextWindows`** and area-scaled chunked `Sol-H3-VAE` decoding (`768p`/`1080p`/`2K`) when clips exceed GPU budget.
+- **Automatic 8 GB VRAM OOM Guard (`5s–10s` & `1080p` safe)**: Leverages ComfyUI v0.48's chunked `h3_sparse_attention` + chunked SwiGLU MLP to run up to **`78K` tokens** (`74K` with Bypass LoRA; verified across T2V, FL2V 2× `768p` keyframes, 3× `720p` Ref2V, and OpenRegen-IC) single-pass with zero WDDM thrashing, engaging minimal-overlap **`68K–72K` `MiniMaxH3ContextWindows`** (auto-scaling down for heavy `r64` LoRAs) and area-scaled chunked `Sol-H3-VAE` decoding (`768p`/`1080p`/`2K`) when clips exceed GPU budget.
 
 ---
 
@@ -90,10 +91,12 @@ All three workflows live in [`workflows/`](workflows/):
 ## Quick Tuning Guide
 
 - **Fast Draft Mode:** Set Pass-3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps), or switch Pass 1 to `dmad_6step` + `MiniMax H3 DMAD Re-Noise Sampler` (`~47s` Pass 1).
+- **Max-Quality `0.4 MP` Pass 1 (`832×480`):** Raise Pass-1 `megapixels` to `0.40` (`832×480`) and set Pass-3 `spatial_scale = 1.60` (`1344×768`) for cleaner faces, hands, and backgrounds at `+~35s` Pass-1 cost.
 - **1080p (`1920×1088`):** Set Pass-3 `spatial_scale = 2.85` in `03_MiniMax_H3_Ultra_Quality.json` (`auto_oom_guard` handles 8 GB VRAM automatically).
 - **Fast Camera Pans:** Switch Pass-2 `motion_mode` from `auto_adaptive_4x` to `full_4x` or `auto_4x`.
 - **Latent Guides / Control / Character Swap:** Connect your guide latent to `MiniMax H3 Temporal Upscaler` → `guide_latent` (and wire `dilated_guide` into `MiniMax H3 Crop Motion Window` → `guide_latent` if cropping Pass 2). Multi-frame `MiniMaxH3AddGuide` clips inside `conditioning` are automatically dilated and cropped to match.
-- **LoRAs on INT8 ConvRot models:** Load LoRAs through `MiniMax H3 Fast Patch` (`bypass_lora` / `pass2_refiner_lora`) instead of standard `LoraLoaderModelOnly` to avoid per-step INT8 weight dequantization overhead.
+- **LoRAs on INT8 / ConvRot models:** Load LoRAs through `MiniMax H3 Multi-Bypass LoRA Stack` (`F32→BF16` auto-cast + true per-pass VRAM load/evict) instead of standard `LoraLoaderModelOnly` to avoid INT8 dequantization overhead. Setting style LoRAs to `pass1_and_pass2` keeps Pass 3 fastest (especially with OpenRegen-IC).
+- **Optional WAS-NS `LiteCa` (`20–50`-step Pass 1):** If you install `was-node-suite-comfyui` (`3.19.0+`) for high-step non-distilled Pass 1, wire `LiteCa Feature Cache` (`cache_device = system memory` on 8 GB VRAM) **only into the Pass-1 branch** and set `block_cache = off` on `MiniMax H3 Fast Patch`.
 
 ---
 
