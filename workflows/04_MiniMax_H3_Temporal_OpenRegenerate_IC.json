@@ -2,7 +2,7 @@
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
   "last_node_id": 58,
-  "last_link_id": 87,
+  "last_link_id": 88,
   "nodes": [
     {
       "id": 1,
@@ -1192,7 +1192,7 @@
         672,
         384,
         124,
-        "720p"
+        "match"
       ]
     },
     {
@@ -3166,7 +3166,7 @@
           "name": "GUIDER",
           "type": "GUIDER",
           "links": [
-            82
+            88
           ]
         }
       ],
@@ -3240,7 +3240,7 @@
         {
           "name": "guider",
           "type": "GUIDER",
-          "link": 82
+          "link": 88
         },
         {
           "name": "sampler",
@@ -4052,7 +4052,7 @@
       "NOISE"
     ],
     [
-      82,
+      88,
       50,
       0,
       51,
