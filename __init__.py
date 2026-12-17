@@ -1235,6 +1235,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "dmad_6step",
                         "dmad_5step",
                         "dmad_4step",
+                        "pika_flex_6step",
+                        "two_phase_10step",
+                        "two_phase_8step",
                         "distilled_2step",
                         "distilled_3step",
                         "distilled_1step_desmear",
@@ -1300,6 +1303,27 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
             tail = torch.tensor([1.0, 0.978, 0.940, 0.875, 0.730, 0.425, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] dmad_6step -> 6 steps, tail=%s", [round(float(x), 4) for x in tail])
             return io.NodeOutput(tail)
+        if scheduler == "pika_flex_6step":
+            # Exact 6-step Pika-H3-Flex training knots mapped through H3's flow shift (default 12.0).
+            ms = model.get_model_object("model_sampling")
+            shift = float(getattr(ms, "shift", 12.0) or 12.0)
+            t_knots = torch.tensor([1.0, 0.75, 0.50, 0.25, 0.10, 0.04, 0.0], dtype=torch.float32)
+            tail = shift * t_knots / (1.0 + (shift - 1.0) * t_knots)
+            logging.info(
+                "[MiniMaxH3UpscaleSchedule] pika_flex_6step (shift=%.1f) -> 6 steps, tail=%s",
+                shift, [round(float(x), 4) for x in tail],
+            )
+            return io.NodeOutput(tail)
+        if scheduler == "two_phase_10step":
+            # 3 high-sigma undistilled layout steps (>0.85) + 7 distilled finish steps (<=0.85).
+            tail = torch.tensor([1.0, 0.96, 0.91, 0.84, 0.74, 0.62, 0.48, 0.34, 0.18, 0.08, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] two_phase_10step -> 10 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "two_phase_8step":
+            # Fast 3 high-sigma layout steps (>0.85) + 5 distilled finish steps (<=0.85).
+            tail = torch.tensor([1.0, 0.955, 0.89, 0.82, 0.68, 0.50, 0.30, 0.14, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] two_phase_8step -> 8 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
         if scheduler in ("dmad_4step", "dmad_5step"):
             steps_n = int(scheduler.split("_")[1][0])
             ms = model.get_model_object("model_sampling")
@@ -1364,6 +1388,16 @@ def _dmad_blend_renoise(denoised, noise, sigma_next, s_noise=1.0):
     return denoised * w_den + noise * w_noi
 
 
+def _dmad_euler_step(x, denoised, sigma, sigma_next):
+    sig = float(sigma)
+    if sig <= 1e-8:
+        return denoised
+    ratio = (float(sigma_next) - sig) / sig
+    if isinstance(x, NestedTensor):
+        return NestedTensor([xi + (xi - di) * ratio for xi, di in zip(x.unbind(), denoised.unbind())])
+    return x + (x - denoised) * ratio
+
+
 def _dmad_randn_like(x, generator):
     if isinstance(x, NestedTensor):
         return NestedTensor([
@@ -1374,7 +1408,7 @@ def _dmad_randn_like(x, generator):
 
 
 @torch.no_grad()
-def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disable=None, s_noise=1.0):
+def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disable=None, s_noise=1.0, renoise_min_sigma=0.0):
     """Stochastic x0 re-noise sampler matching DMAD / DMD2 distilled MiniMax H3 training."""
     from comfy.utils import model_trange as trange
 
@@ -1385,6 +1419,7 @@ def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disab
     total_steps = len(sigmas) - 1
     if total_steps <= 0:
         return x
+    min_sig = float(renoise_min_sigma or 0.0)
     for i in trange(total_steps, disable=disable):
         sigma = sigmas[i]
         sigma_next = sigmas[i + 1]
@@ -1393,6 +1428,8 @@ def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disab
             callback({"x": x, "i": i, "sigma": sigma, "sigma_hat": sigma, "denoised": denoised})
         if float(sigma_next) == 0.0:
             x = denoised
+        elif min_sig > 0.0 and float(sigma_next) < min_sig:
+            x = _dmad_euler_step(x, denoised, sigma, sigma_next)
         else:
             eps = _dmad_randn_like(denoised, gen) if gen is not None else _dmad_randn_like(denoised, torch.Generator(device="cpu"))
             x = _dmad_blend_renoise(denoised, eps, float(sigma_next), s_noise=s_noise)
@@ -1422,6 +1459,15 @@ class MiniMaxH3DMADReNoiseSampler(io.ComfyNode):
                     step=0.05,
                     tooltip="Fresh re-noise scale between steps (1.0 matches DMAD/DMD2 training).",
                 ),
+                io.Float.Input(
+                    "renoise_min_sigma",
+                    default=0.0,
+                    min=0.0,
+                    max=0.98,
+                    step=0.02,
+                    optional=True,
+                    tooltip="0.0 = pure stochastic DMAD re-noise (default for Pass 2 & Pika Flex). Set 0.78-0.85 for hybrid Pass 1 (stochastic layout energy early, clean deterministic Euler late).",
+                ),
             ],
             outputs=[
                 io.Sampler.Output(display_name="SAMPLER"),
@@ -1429,13 +1475,13 @@ class MiniMaxH3DMADReNoiseSampler(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, s_noise=1.0):
+    def execute(cls, s_noise=1.0, renoise_min_sigma=0.0):
         import comfy.samplers as comfy_samplers
 
         return io.NodeOutput(
             comfy_samplers.KSAMPLER(
                 _sample_dmad_renoise,
-                extra_options={"s_noise": float(s_noise)},
+                extra_options={"s_noise": float(s_noise), "renoise_min_sigma": float(renoise_min_sigma or 0.0)},
                 inpaint_options={},
             )
         )
@@ -2286,6 +2332,8 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
 
 _H3_ACTIVE_PASS_CONTEXT = []
 _H3_LAST_PASS1_AREA = [0]
+_H3_CURRENT_STEP_SIGMA = [1.0]
+_STEP_GATED_MODES = {"p1_gt", "p1_le", "after_p1_layout"}
 
 
 def _get_active_pass_context():
@@ -2362,6 +2410,19 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
         _H3_ACTIVE_PASS_CONTEXT.pop()
 
 
+def _h3_track_step_sigma_wrapper(executor, x, timestep, *args, **kwargs):
+    prev = _H3_CURRENT_STEP_SIGMA[0]
+    try:
+        if torch.is_tensor(timestep) and timestep.numel() > 0:
+            _H3_CURRENT_STEP_SIGMA[0] = float(timestep.flatten()[0].item()) / 1000.0
+    except Exception:
+        pass
+    try:
+        return executor(x, timestep, *args, **kwargs)
+    finally:
+        _H3_CURRENT_STEP_SIGMA[0] = prev
+
+
 def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
     if gate_mode is None or gate_mode == "all":
         return True
@@ -2375,10 +2436,24 @@ def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
         return pass_id in (1, 2)
     if gate_mode == "p23":
         return pass_id in (2, 3)
+    if gate_mode in ("p1_gt", "p1_le"):
+        return pass_id == 1
+    if gate_mode == "after_p1_layout":
+        return True
     if gate_mode == "gt":
         return start_sigma > split_sigma
     if gate_mode == "le":
         return start_sigma <= split_sigma
+    return True
+
+
+def _step_gate_allows(gate_mode, split_sigma, pass_id, step_sigma):
+    if gate_mode == "p1_gt":
+        return pass_id == 1 and step_sigma > split_sigma
+    if gate_mode == "p1_le":
+        return pass_id == 1 and step_sigma <= split_sigma
+    if gate_mode == "after_p1_layout":
+        return (pass_id != 1) or (step_sigma <= split_sigma)
     return True
 
 
@@ -2390,6 +2465,7 @@ class _MultiBypassForwardHook:
         # entries: list of (adapter, strength, gate_mode, split_sigma)
         self.entries = list(entries)
         self.has_gated = any(e[2] is not None for e in self.entries)
+        self.has_step_gated = any(e[2] in _STEP_GATED_MODES for e in self.entries)
         self.injected = False
         self._compute_dtype = None
         self._active_key = None
@@ -2505,11 +2581,19 @@ class _MultiBypassForwardHook:
         entries = self.gpu_entries
         if not entries:
             return base_out
+        check_step = self.has_step_gated
+        if check_step:
+            pass_id, _ = _get_active_pass_context()
+            step_sigma = _H3_CURRENT_STEP_SIGMA[0]
         x2 = None
         o2 = None
         n = 0
         for entry in entries:
             kind = entry[0]
+            if check_step:
+                gm = entry[-2]
+                if gm in _STEP_GATED_MODES and not _step_gate_allows(gm, entry[-1], pass_id, step_sigma):
+                    continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
                 if up.dtype != x.dtype:
@@ -2630,6 +2714,12 @@ def _append_bypass_lora_stack(model, loaded_specs):
                 "MiniMaxH3_bypass_lora_gate",
                 _h3_bypass_gate_wrapper,
             )
+            if any(e[3] in _STEP_GATED_MODES for e in prev_stack):
+                m.add_wrapper_with_key(
+                    comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL,
+                    "MiniMaxH3_bypass_step_sigma_tracker",
+                    _h3_track_step_sigma_wrapper,
+                )
     return m, matched_keys
 
 
@@ -3443,6 +3533,9 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_only",
         "pass3_only",
         "pass2_and_pass3",
+        "pass1_layout_only (sigma > split)",
+        "pass1_finish_only (sigma <= split)",
+        "after_pass1_layout (P1 finish + P2 + P3)",
     ]
 
     _SCOPE_TO_GATE = {
@@ -3452,6 +3545,9 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_only": "p2",
         "pass3_only": "p3",
         "pass2_and_pass3": "p23",
+        "pass1_layout_only (sigma > split)": "p1_gt",
+        "pass1_finish_only (sigma <= split)": "p1_le",
+        "after_pass1_layout (P1 finish + P2 + P3)": "after_p1_layout",
     }
 
     @classmethod
@@ -3486,6 +3582,15 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
                     optional=True,
                     tooltip="Skip audio_patch_proj / final_layer.audio_out LoRA weights so visual/anime style LoRAs (like Frieren) do not degrade H3 audio. Set False only for audio/voice LoRAs.",
                 ),
+                io.Float.Input(
+                    "split_sigma",
+                    default=0.85,
+                    min=0.20,
+                    max=0.99,
+                    step=0.01,
+                    optional=True,
+                    tooltip="Sigma boundary for Two-Phase Pass-1 scopes (pass1_layout_only runs when sigma > split_sigma; pass1_finish_only & after_pass1_layout engage when sigma <= split_sigma).",
+                ),
             ],
             outputs=[
                 io.Model.Output(display_name="MODEL"),
@@ -3509,6 +3614,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         strength_4=1.0,
         passes_4="all_passes (Pass 1 + 2 + 3)",
         exclude_audio=True,
+        split_sigma=0.85,
     ):
         _install_fast_bypass_lora_patch()
         slots = [
@@ -3539,7 +3645,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
                         filtered[mod_key] = adapter
                 loaded = filtered
             gate_mode = cls._SCOPE_TO_GATE.get(scope, None)
-            specs.append((loaded, st, gate_mode, 0.90))
+            specs.append((loaded, st, gate_mode, float(split_sigma)))
         out_model, matched = _append_bypass_lora_stack(model, specs)
         audio_note = f", excluded {excluded_audio_keys} audio weights" if excluded_audio_keys else ""
         logging.info(
@@ -3590,6 +3696,262 @@ class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
         return io.NodeOutput(patcher)
 
 
+def _parse_block_indices(spec, max_blocks=50):
+    out = set()
+    for part in str(spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.strip().isdigit() and b.strip().isdigit():
+                lo, hi = int(a.strip()), int(b.strip())
+                for idx in range(min(lo, hi), max(lo, hi) + 1):
+                    if 0 <= idx < max_blocks:
+                        out.add(idx)
+        elif part.isdigit():
+            idx = int(part)
+            if 0 <= idx < max_blocks:
+                out.add(idx)
+    return sorted(out)
+
+
+def _apply_video_apg_guidance(cond_v, uncond_v, scale, eta=0.35, norm_threshold=2.5, rescaling_scale=0.5):
+    """Video-only APG-projected guidance on [B, C, T, H, W] with norm clipping & optional std rescaling."""
+    diff = (cond_v - uncond_v).float()
+    base = cond_v.float()
+    if norm_threshold > 0.0:
+        diff_norm = diff.norm(p=2, dim=(-1, -2, -3), keepdim=True).clamp_min(1e-6)
+        clip = torch.minimum(torch.ones_like(diff_norm), norm_threshold / diff_norm)
+        diff = diff * clip
+    if eta < 0.999:
+        base_unit = F.normalize(base, dim=(-1, -2, -3), eps=1e-6)
+        diff_par = (diff * base_unit).sum(dim=(-1, -2, -3), keepdim=True) * base_unit
+        diff_orth = diff - diff_par
+        diff = diff_orth + float(eta) * diff_par
+    guided = base + diff * float(scale)
+    if rescaling_scale > 0.0:
+        base_std = base.std(dim=(1, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+        guided_std = guided.std(dim=(1, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+        factor = float(rescaling_scale) * (base_std / guided_std) + (1.0 - float(rescaling_scale))
+        guided = guided * factor
+    return guided.to(dtype=cond_v.dtype)
+
+
+class MiniMaxH3LayoutGuidance(io.ComfyNode):
+    """Lightweight Pass-1-only high-sigma composition & dynamics guidance (Video-only SLG or Early APG-CFG)."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3LayoutGuidance",
+            display_name="MiniMax H3 Layout Guidance (Early SLG / APG-CFG)",
+            category=CATEGORY,
+            description=(
+                "Boosts staging, depth separation, camera dynamics, and lighting contrast strictly during Pass-1 "
+                "high-sigma layout steps (sigma_end <= sigma <= sigma_start), costing only +2 to +3 NFEs while "
+                "leaving late Pass-1 steps, Pass 2, Pass 3, and Pass-1 stereo audio untouched (1 NFE/step)."
+            ),
+            inputs=[
+                io.Model.Input("model"),
+                io.Combo.Input(
+                    "mode",
+                    options=["slg_h3", "early_apg_cfg", "off"],
+                    default="slg_h3",
+                    tooltip="slg_h3: skips middle DiT blocks (no negative prompt needed); early_apg_cfg: runs video-only APG-projected CFG using negative conditioning strictly on early Pass-1 layout steps.",
+                ),
+                io.Float.Input(
+                    "guidance_scale",
+                    default=1.5,
+                    min=0.0,
+                    max=8.0,
+                    step=0.1,
+                    tooltip="Additive guidance weight (slg_h3 sweet spot: 0.8-2.0; early_apg_cfg sweet spot: 1.5-3.0, equivalent to CFG 2.5-4.0).",
+                ),
+                io.Float.Input(
+                    "sigma_start",
+                    default=0.985,
+                    min=0.50,
+                    max=1.0,
+                    step=0.005,
+                    tooltip="Highest sigma where layout guidance runs (keeping slightly below 1.0 skips step 0 noise-init for cleaner motion).",
+                ),
+                io.Float.Input(
+                    "sigma_end",
+                    default=0.82,
+                    min=0.0,
+                    max=0.99,
+                    step=0.01,
+                    tooltip="Lowest sigma where layout guidance runs; drops cleanly to 1 NFE/step below this.",
+                ),
+                io.String.Input(
+                    "skip_blocks",
+                    default="16-20",
+                    optional=True,
+                    tooltip="MiniMax H3 DiT block indices/ranges skipped during slg_h3 (e.g. '16-20' or '12-16').",
+                ),
+                io.Float.Input(
+                    "apg_eta",
+                    default=0.35,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    optional=True,
+                    tooltip="Parallel guidance component kept by APG (0.0-0.35 prevents oversaturation/color burn while boosting framing & contrast; 1.0 disables APG projection).",
+                ),
+                io.Float.Input(
+                    "norm_threshold",
+                    default=2.5,
+                    min=0.0,
+                    max=20.0,
+                    step=0.1,
+                    optional=True,
+                    tooltip="L2 norm clamp on the guidance residual per frame (0.0 disables).",
+                ),
+                io.Float.Input(
+                    "rescaling_scale",
+                    default=0.5,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    optional=True,
+                    tooltip="Variance rescaling toward the base prediction to prevent blown highlights (0.5 recommended).",
+                ),
+                io.Conditioning.Input(
+                    "negative",
+                    optional=True,
+                    tooltip="Negative conditioning used when mode='early_apg_cfg' (e.g. empty prompt encoded with MiniMaxH3ImageToVideo/CLIPTextEncode).",
+                ),
+            ],
+            outputs=[
+                io.Model.Output(display_name="model"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        model,
+        mode="slg_h3",
+        guidance_scale=1.5,
+        sigma_start=0.985,
+        sigma_end=0.82,
+        skip_blocks="16-20",
+        apg_eta=0.35,
+        norm_threshold=2.5,
+        rescaling_scale=0.5,
+        negative=None,
+    ):
+        if mode == "off" or float(guidance_scale) <= 1e-6:
+            return io.NodeOutput(model)
+        if mode == "early_apg_cfg" and negative is None:
+            logging.warning("[MiniMaxH3LayoutGuidance] mode='early_apg_cfg' requires 'negative' conditioning; bypassing.")
+            return io.NodeOutput(model)
+
+        blocks = _parse_block_indices(skip_blocks, max_blocks=50)
+        if mode == "slg_h3" and not blocks:
+            return io.NodeOutput(model)
+
+        s_hi = float(max(sigma_start, sigma_end))
+        s_lo = float(min(sigma_start, sigma_end))
+        g_scale = float(guidance_scale)
+        eta = float(apg_eta)
+        nthr = float(norm_threshold)
+        rscale = float(rescaling_scale)
+        neg_converted = comfy.sampler_helpers.convert_cond(negative) if negative is not None else None
+        neg_encoded_cache = {}
+        active_guard = [False]
+
+        def _skip_block(args, extra_args):
+            return {"img": args["img"]}
+
+        def _post_cfg(args):
+            if active_guard[0]:
+                return args["denoised"]
+            pass_id, _ = _get_active_pass_context()
+            if pass_id != 1:
+                return args["denoised"]
+            sigma_t = args["sigma"]
+            sig_val = float(sigma_t.flatten()[0].item()) if torch.is_tensor(sigma_t) else float(sigma_t)
+            if sig_val > s_hi or sig_val < s_lo:
+                return args["denoised"]
+
+            cond_denoised = args["cond_denoised"]
+            base_out = args["denoised"]
+            m_obj = args["model"]
+            x_in = args["input"]
+            m_opts = args["model_options"].copy()
+            to_copy = dict(m_opts.get("transformer_options", {}))
+            pr_src = to_copy.get("patches_replace", {})
+            pr_copy = {k: (dict(v) if isinstance(v, dict) else v) for k, v in pr_src.items()}
+            dit_copy = dict(pr_copy.get("dit", {}))
+            dit_copy.pop(("block_loop", 0), None)
+            if mode == "slg_h3":
+                for bi in blocks:
+                    dit_copy[("double_block", bi)] = _skip_block
+                target_cond = args["cond"]
+            else:
+                lat_shapes = getattr(m_obj, "latent_shapes", None)
+                ckey = (id(m_obj), tuple(x_in.shape), tuple(tuple(s) for s in lat_shapes) if lat_shapes else None)
+                if ckey not in neg_encoded_cache:
+                    neg_encoded_cache.clear()
+                    neg_encoded_cache[ckey] = comfy.samplers.process_conds(
+                        m_obj, x_in, {"negative": neg_converted}, x_in.device, seed=0, latent_shapes=lat_shapes
+                    )["negative"]
+                target_cond = neg_encoded_cache[ckey]
+            pr_copy["dit"] = dit_copy
+            to_copy["patches_replace"] = pr_copy
+            m_opts["transformer_options"] = to_copy
+            m_opts["sampler_post_cfg_function"] = []
+
+            active_guard[0] = True
+            try:
+                (aux_denoised,) = comfy.samplers.calc_cond_batch(m_obj, [target_cond], x_in, sigma_t, m_opts)
+            finally:
+                active_guard[0] = False
+
+            if isinstance(base_out, NestedTensor) and isinstance(aux_denoised, NestedTensor):
+                bv, ba = base_out.unbind()
+                cv, _ = cond_denoised.unbind() if isinstance(cond_denoised, NestedTensor) else (bv, ba)
+                av, _ = aux_denoised.unbind()
+                gv = _apply_video_apg_guidance(cv, av, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+                if bv is not cv:
+                    gv = gv + (bv - cv)
+                return NestedTensor((gv, ba))
+            lat_shapes = getattr(m_obj, "latent_shapes", None)
+            if (
+                torch.is_tensor(base_out)
+                and base_out.ndim == 3
+                and lat_shapes
+                and len(lat_shapes) >= 1
+                and len(lat_shapes[0]) == 5
+            ):
+                v_shape = tuple(int(d) for d in lat_shapes[0])
+                vid_n = math.prod(v_shape[1:])
+                if base_out.shape[2] >= vid_n:
+                    cv = cond_denoised[:, :, :vid_n].reshape(v_shape)
+                    av = aux_denoised[:, :, :vid_n].reshape(v_shape)
+                    gv = _apply_video_apg_guidance(cv, av, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+                    out = base_out.clone()
+                    bv = base_out[:, :, :vid_n].reshape(v_shape)
+                    if bv.data_ptr() != cv.data_ptr():
+                        gv = gv + (bv - cv)
+                    out[:, :, :vid_n] = gv.reshape(base_out.shape[0], 1, vid_n)
+                    return out
+            if torch.is_tensor(base_out) and base_out.ndim == 5:
+                return _apply_video_apg_guidance(cond_denoised, aux_denoised, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+            return base_out
+
+        m = model.clone()
+        m.add_wrapper_with_key(
+            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+            "MiniMaxH3_bypass_lora_gate",
+            _h3_bypass_gate_wrapper,
+        )
+        m.set_model_sampler_post_cfg_function(_post_cfg)
+        return io.NodeOutput(m)
+
+
 class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
         _install_fast_bypass_lora_patch()
@@ -3604,6 +3966,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3MultiBypassLoRA,
             MiniMaxH3ICUpscaleCondition,
             MiniMaxH3TaoMateUpsamplerLoader,
+            MiniMaxH3LayoutGuidance,
         ]
 
 
