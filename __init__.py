@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from comfy import model_management
 import comfy.lora
+import comfy.lora_convert
 import comfy.patcher_extension
 import comfy.utils
 import comfy.weight_adapter as _weight_adapter
@@ -183,59 +184,107 @@ def _stretch_audio_latent(src_audio, holds, target_len):
     return src_audio.index_select(-1, lo_dev).lerp(src_audio.index_select(-1, hi_dev), weight)
 
 
+def _step_motion_scores(diff_map):
+    """Return (sustained, burst, is_cut) motion scores from a spatial L2 latent-delta map."""
+    flat = diff_map.flatten()
+    q25 = float(torch.quantile(flat, 0.25))
+    q50 = float(torch.quantile(flat, 0.50))
+    q98 = float(torch.quantile(flat, 0.98))
+    q995 = float(torch.quantile(flat, 0.995))
+    is_cut = (q25 >= 0.72 and q50 >= 0.85 and q50 >= 0.68 * max(q98, 1e-6))
+    floor = min(q50, 0.38)
+    sustained = max(0.0, q98 - floor)
+    burst = max(sustained, 0.80 * sustained + 0.20 * max(0.0, q995 - floor))
+    return sustained, burst, is_cut
+
+
 def _auto_block_metrics(video):
     """Measure per-block sustained foreground motion, peak burst, and global mean velocity."""
     vid = video.detach().float()
     token_count = vid.shape[2]
     world_len = (token_count - 2) // 5 * 17 + 5
     block_count = (token_count - 2) // 5 + 1
+    sustained_lists = [[] for _ in range(block_count)]
+    burst_lists = [[] for _ in range(block_count)]
+    internal_gmeans = [0.0] * block_count
+    seam_gmeans = [[] for _ in range(block_count)]
+
+    for block_idx in range(block_count - 1):
+        base = 5 * block_idx
+        diff_4f = (vid[:, :, base + 2:base + 5] - vid[:, :, base + 1:base + 4]).pow(2).mean(dim=1).sqrt()
+        step_means = []
+        for step in range(3):
+            sust, burst, is_cut = _step_motion_scores(diff_4f[:, step])
+            if is_cut:
+                continue
+            sustained_lists[block_idx].append(sust)
+            burst_lists[block_idx].append(burst)
+            step_means.append(float(diff_4f[:, step].mean()))
+        internal_gmeans[block_idx] = (sum(step_means) / len(step_means)) if step_means else 0.0
+
+    for block_idx in range(1, block_count):
+        base = 5 * block_idx
+        diff_seam = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
+        seam_sust, seam_burst, seam_is_cut = _step_motion_scores(diff_seam)
+        if seam_is_cut:
+            continue
+        seam_mean = float(diff_seam.mean())
+        if block_idx < block_count - 1:
+            prev_tail = sustained_lists[block_idx - 1][-1] if sustained_lists[block_idx - 1] else 0.0
+            next_head = sustained_lists[block_idx][0] if sustained_lists[block_idx] else 0.0
+            denom = max(prev_tail, next_head) + 0.08
+            w_prev = min(1.0, (prev_tail + 0.08) / denom)
+            w_next = min(1.0, (next_head + 0.08) / denom)
+            sustained_lists[block_idx - 1].append(seam_sust * w_prev)
+            burst_lists[block_idx - 1].append(seam_burst * w_prev)
+            seam_gmeans[block_idx - 1].append(seam_mean * w_prev)
+            sustained_lists[block_idx].append(seam_sust * w_next)
+            burst_lists[block_idx].append(seam_burst * w_next)
+            seam_gmeans[block_idx].append(seam_mean * w_next)
+        else:
+            sustained_lists[block_idx - 1].append(seam_sust)
+            burst_lists[block_idx - 1].append(seam_burst)
+            seam_gmeans[block_idx - 1].append(seam_mean)
+            sustained_lists[block_idx].append(seam_sust)
+            burst_lists[block_idx].append(seam_burst)
+            internal_gmeans[block_idx] = seam_mean
+
+    if block_count == 1:
+        if token_count >= 2:
+            diff_tail = (vid[:, :, 1:2] - vid[:, :, 0:1]).pow(2).mean(dim=1).sqrt() * (4.0 / 2.5)
+            tail_sust, tail_burst, tail_is_cut = _step_motion_scores(diff_tail)
+            if not tail_is_cut:
+                sustained_lists[0].append(tail_sust)
+                burst_lists[0].append(tail_burst)
+                internal_gmeans[0] = float(diff_tail.mean())
+        else:
+            return world_len, [0.0], [0.0], [0.0]
+
     scores, peak_steps, global_means = [], [], []
     for block_idx in range(block_count):
-        base = 5 * block_idx
-        if block_idx < block_count - 1:
-            diff_4f = (vid[:, :, base + 2:base + 5] - vid[:, :, base + 1:base + 4]).pow(2).mean(dim=1).sqrt()
-            step_scores = [
-                float(torch.quantile(diff_4f[:, step].flatten(), 0.98) - torch.quantile(diff_4f[:, step].flatten(), 0.50))
-                for step in range(3)
-            ]
-            # Also measure the cross-boundary 4f-to-4f transition (base-1 -> base+1, 5-frame span) so fast
-            # motion right across a 17-frame block seam is caught without introducing 1f-vs-4f VAE bias.
-            if block_idx > 0:
-                diff_seam = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
-                seam_flat = diff_seam.flatten()
-                step_scores.append(float(torch.quantile(seam_flat, 0.98) - torch.quantile(seam_flat, 0.50)))
-                gmean = float(0.75 * diff_4f.mean() + 0.25 * diff_seam.mean())
-            else:
-                gmean = float(diff_4f.mean())
-            excess = sorted(step_scores, reverse=True)
-            peak_steps.append(excess[0])
-            scores.append(0.60 * excess[0] + 0.40 * excess[1])
-            global_means.append(gmean)
+        s_sorted = sorted(sustained_lists[block_idx], reverse=True)
+        b_sorted = sorted(burst_lists[block_idx], reverse=True)
+        if len(s_sorted) >= 2:
+            scores.append(0.60 * s_sorted[0] + 0.40 * s_sorted[1])
+        elif s_sorted:
+            scores.append(s_sorted[0])
         else:
-            if base == 0:
-                if token_count >= 2:
-                    diff_tail = (vid[:, :, 1:2] - vid[:, :, 0:1]).pow(2).mean(dim=1).sqrt() * (4.0 / 2.5)
-                else:
-                    scores.append(0.0)
-                    peak_steps.append(0.0)
-                    global_means.append(0.0)
-                    continue
-            else:
-                diff_tail = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
-            flat = diff_tail.flatten()
-            tail_score = float(torch.quantile(flat, 0.98) - torch.quantile(flat, 0.50))
-            peak_steps.append(tail_score)
-            scores.append(tail_score)
-            global_means.append(float(diff_tail.mean()))
+            scores.append(0.0)
+        peak_steps.append(b_sorted[0] if b_sorted else 0.0)
+        if seam_gmeans[block_idx]:
+            seam_avg = sum(seam_gmeans[block_idx]) / len(seam_gmeans[block_idx])
+            global_means.append(0.75 * internal_gmeans[block_idx] + 0.25 * seam_avg)
+        else:
+            global_means.append(internal_gmeans[block_idx])
     return world_len, scores, peak_steps, global_means
 
 
-def _auto_motion_windows(video, abs_thresh=0.45, rel_ratio=0.55):
+def _auto_motion_windows(video, abs_thresh=0.72, rel_ratio=0.65):
     """Detect high-motion 17-frame H3 blocks directly in latent space without VAE decode."""
     world_len, scores, peak_steps, global_means = _auto_block_metrics(video)
-    clip_peak = max(peak_steps) if peak_steps else 0.0
-    gate = max(abs_thresh, clip_peak * rel_ratio)
-    burst_gate = max(0.75, gate + 0.10)
+    clip_sust_peak = max(scores) if scores else 0.0
+    gate = max(abs_thresh, clip_sust_peak * rel_ratio)
+    burst_gate = max(0.84, gate + 0.10)
     windows = []
     last_block = len(scores) - 1
     for block_idx, (score, peak_step, gmean) in enumerate(zip(scores, peak_steps, global_means)):
@@ -254,16 +303,16 @@ def _auto_motion_windows(video, abs_thresh=0.45, rel_ratio=0.55):
 
 
 def _auto_adaptive_block_dilations(
-    video, low_thresh=0.45, high_thresh=0.82, rel_ratio=0.55, max_dilation=4, mid_thresh=0.65
+    video, low_thresh=0.72, high_thresh=0.87, rel_ratio=0.65, max_dilation=4, mid_thresh=0.82, max_avg_dilation=2.40
 ):
     """Assign 1x (calm), 2x (moderate), 3x (fast), and optionally 4x (extreme) per 17-frame block."""
     world_len, scores, peak_steps, global_means = _auto_block_metrics(video)
-    clip_peak = max(peak_steps) if peak_steps else 0.0
-    low_gate = max(low_thresh, clip_peak * rel_ratio)
+    clip_sust_peak = max(scores) if scores else 0.0
+    low_gate = max(low_thresh, clip_sust_peak * rel_ratio)
     if max_dilation >= 4:
-        mid_base = 0.65 if mid_thresh is None else mid_thresh
+        mid_base = 0.82 if mid_thresh is None else mid_thresh
         mid_gate = max(mid_base, low_gate + 0.08)
-        high_gate = max(high_thresh, mid_gate + 0.12)
+        high_gate = max(high_thresh, mid_gate + 0.05)
     else:
         mid_gate = None
         high_gate = max(high_thresh, low_gate + 0.10)
@@ -297,6 +346,46 @@ def _auto_adaptive_block_dilations(
             else:
                 dil = 1
         block_dilations.append(dil)
+
+    if max_avg_dilation is not None and len(block_dilations) >= 4:
+        block_weights = [
+            min(world_len, (idx + 1) * 17) - idx * 17
+            for idx in range(len(block_dilations))
+        ]
+        max_dilated_frames = max(world_len, int(round(world_len * float(max_avg_dilation))))
+        # Protect the top peak 4x bursts so budget trimming trims moderate blocks first
+        ranked_4x = sorted(
+            [idx for idx, d in enumerate(block_dilations) if d >= 4],
+            key=lambda idx: (peak_steps[idx], scores[idx]),
+            reverse=True,
+        )
+        protected = set(ranked_4x[:2])
+        while sum(d * w for d, w in zip(block_dilations, block_weights)) > max_dilated_frames:
+            chosen = None
+            weak_2x = [
+                idx for idx, d in enumerate(block_dilations)
+                if d == 2 and idx not in protected and (mid_gate is None or peak_steps[idx] < mid_gate)
+            ]
+            if weak_2x:
+                chosen = min(weak_2x, key=lambda idx: (peak_steps[idx], scores[idx]))
+            else:
+                high_cands = [idx for idx, d in enumerate(block_dilations) if d >= 3 and idx not in protected]
+                if high_cands:
+                    chosen = min(high_cands, key=lambda idx: (peak_steps[idx], scores[idx]))
+                else:
+                    rem_2x = [idx for idx, d in enumerate(block_dilations) if d == 2 and idx not in protected]
+                    if rem_2x:
+                        chosen = min(rem_2x, key=lambda idx: (peak_steps[idx], scores[idx]))
+                    else:
+                        any_dil = [idx for idx, d in enumerate(block_dilations) if d > 1]
+                        if any_dil:
+                            chosen = min(any_dil, key=lambda idx: (peak_steps[idx], scores[idx]))
+            if chosen is None:
+                break
+            block_dilations[chosen] -= 1
+
+    windows = []
+    for block_idx, dil in enumerate(block_dilations):
         if dil > 1:
             start = block_idx * 17
             end = min(world_len, (block_idx + 1) * 17)
@@ -482,6 +571,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
 
     MOTION_MODES = [
         "auto_adaptive_4x (1x/2x/3x/4x)",
+        "auto_adaptive_4x_bursts (1x/2x/3x/4x, fast 10s)",
         "auto_adaptive (1x/2x/3x)",
         "auto_2x",
         "auto_3x",
@@ -529,16 +619,16 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     "spatial_scale",
                     default=1.0,
                     min=1.0,
-                    max=3.0,
+                    max=4.0,
                     step=0.05,
-                    tooltip="1.0 = same-resolution temporal repair; 1.5 = 1.5x spatial upscale; 2.0 = 2.0x (1344x768 from 672x384); 2.85 = 1080p (1920x1088 from 672x384).",
+                    tooltip="1.0 = same-resolution temporal repair; 1.5 = 1.5x; 2.0 = 768p (1344x768 from 672x384); 2.85 = 1080p (1920x1088); up to 4.0 = 4x spatial (supported by TaoMate-RefVSR-upsampler).",
                 ),
                 io.Combo.Input(
                     "spatial_checkpoint",
                     options=_spatial_checkpoint_options(),
                     default="auto",
                     optional=True,
-                    tooltip="Spatial upscaler used when spatial_scale > 1.0. 'auto' prefers minimax_h3_latent_upscaler_3d_fp16.safetensors in models/latent_upscale_models/ and falls back to checkpoint.",
+                    tooltip="Spatial upscaler used when spatial_scale > 1.0 (e.g. TaoMate-RefVSR-upsampler.safetensors or minimax_h3_latent_upscaler_3d_fp16.safetensors in models/latent_upscale_models/). 'auto' picks an installed H3 spatial upscaler and falls back to checkpoint.",
                 ),
                 io.String.Input(
                     "manual_ranges",
@@ -570,12 +660,12 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 io.Image.Input(
                     "first_frame",
                     optional=True,
-                    tooltip="Optional full-resolution I2V/FL2V first frame image to anchor Pass-3 spatial upscale directly at target resolution (requires vae).",
+                    tooltip="Optional full-resolution I2V/FL2V first frame (or Ref2V <Picture 1>) to re-encode directly at Pass-3 HD resolution (requires vae).",
                 ),
                 io.Image.Input(
                     "last_frame",
                     optional=True,
-                    tooltip="Optional full-resolution FL2V last frame image to anchor Pass-3 spatial upscale directly at target resolution (requires vae).",
+                    tooltip="Optional full-resolution FL2V last frame (or Ref2V <Picture 2>) to re-encode directly at Pass-3 HD resolution (requires vae).",
                 ),
                 io.Latent.Input(
                     "guide_latent",
@@ -587,6 +677,11 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     default="",
                     optional=True,
                     tooltip="Optional hold_map JSON from another MiniMax H3 Temporal Upscaler to force the exact same dilation schedule on a separate latent.",
+                ),
+                io.Image.Input(
+                    "ref_image_3",
+                    optional=True,
+                    tooltip="Optional full-resolution Ref2V <Picture 3> to re-encode directly at Pass-3 HD resolution (requires vae).",
                 ),
             ],
             outputs=[
@@ -682,7 +777,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
     def execute(cls, samples, conditioning, checkpoint, motion_mode="auto_adaptive_4x (1x/2x/3x/4x)",
                 spatial_scale=1.0, spatial_checkpoint="auto", manual_ranges="", four_x_method="auto",
                 latent_sharpen=0.0, vae=None, first_frame=None, last_frame=None,
-                guide_latent=None, hold_map_override=""):
+                guide_latent=None, hold_map_override="", ref_image_3=None):
         video = _video(samples)
         src_audio = _audio(samples)
         world_len = (video.shape[2] - 2) // 5 * 17 + 5
@@ -708,11 +803,17 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         if override_holds is not None:
             block_dilations = [override_holds[min(b * 17, world_len - 1)] for b in range(block_count)]
             dilation = max(block_dilations) if block_dilations else 1
-        elif motion_mode in ("auto_adaptive_4x (1x/2x/3x/4x)", "auto_adaptive (1x/2x/3x)"):
+        elif motion_mode in (
+            "auto_adaptive_4x (1x/2x/3x/4x)",
+            "auto_adaptive_4x_bursts (1x/2x/3x/4x, fast 10s)",
+            "auto_adaptive (1x/2x/3x)",
+        ):
             max_dil = 4 if "4x" in motion_mode else 3
-            low_thresh = 0.45
-            mid_thresh = 0.65 if max_dil >= 4 else None
-            high_thresh = 0.82 if max_dil >= 4 else 0.75
+            is_bursts = "bursts" in motion_mode
+            low_thresh = 0.76 if is_bursts else 0.72
+            mid_thresh = (0.85 if is_bursts else 0.82) if max_dil >= 4 else None
+            high_thresh = (0.88 if is_bursts else 0.87) if max_dil >= 4 else 0.84
+            max_avg_dil = 1.85 if is_bursts else 2.40
             if extra:
                 parts = [p.strip() for p in extra.split(",") if p.strip()]
                 try:
@@ -730,7 +831,12 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 except ValueError as err:
                     raise ValueError("Threshold overrides must be numbers like '0.45,0.65,0.82'.") from err
             block_dilations, windows, block_scores, gates = _auto_adaptive_block_dilations(
-                video, low_thresh=low_thresh, mid_thresh=mid_thresh, high_thresh=high_thresh, max_dilation=max_dil
+                video,
+                low_thresh=low_thresh,
+                mid_thresh=mid_thresh,
+                high_thresh=high_thresh,
+                max_dilation=max_dil,
+                max_avg_dilation=max_avg_dil,
             )
             dilation = max(block_dilations) if block_dilations else 1
             if max_dil >= 4:
@@ -745,7 +851,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 )
         elif motion_mode in ("auto_2x", "auto_3x", "auto_4x"):
             dilation = int(motion_mode[-2])
-            abs_thresh = 0.45
+            abs_thresh = 0.72
             if extra:
                 try:
                     abs_thresh = float(extra)
@@ -900,28 +1006,72 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         starts = list(accumulate([0, *holds]))
         kf_ckpt_path = spatial_path if use_decoupled_spatial else checkpoint_path
         hi_res_kfs = {}
+        hi_res_img_refs = {}
         has_kfs = any(bool(m.get("minimax_keyframes")) for _, m in conditioning)
-        if needs_spatial and has_kfs and vae is not None and (first_frame is not None or last_frame is not None):
+        first_img_refs = []
+        for _, m in conditioning:
+            if m.get("minimax_refs"):
+                first_img_refs = [
+                    b for b in m["minimax_refs"] if isinstance(b, dict) and b.get("kind") == "image"
+                ]
+                if first_img_refs:
+                    break
+        has_img_refs = bool(first_img_refs)
+        ref_imgs_provided = [img for img in (first_frame, last_frame, ref_image_3) if img is not None]
+        if needs_spatial and vae is not None and (
+            (has_kfs and (first_frame is not None or last_frame is not None))
+            or (not has_kfs and has_img_refs and ref_imgs_provided)
+        ):
             import comfy.utils as _comfy_utils
             tgt_px_h, tgt_px_w = int(target_hw[0]) * 16, int(target_hw[1]) * 16
-            if first_frame is not None:
-                img_f = _comfy_utils.common_upscale(
-                    first_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "disabled"
-                ).movedim(1, -1)
-                hi_res_kfs["first"] = vae.encode(img_f).cpu()
-            if last_frame is not None:
-                img_l = _comfy_utils.common_upscale(
-                    last_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "center"
-                ).movedim(1, -1)
-                hi_res_kfs["last"] = vae.encode(img_l).cpu()
-            if hasattr(vae, "patcher"):
+            vae_used = False
+            if has_kfs:
+                if first_frame is not None:
+                    img_f = _comfy_utils.common_upscale(
+                        first_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "disabled"
+                    ).movedim(1, -1)
+                    hi_res_kfs["first"] = vae.encode(img_f).cpu()
+                    vae_used = True
+                if last_frame is not None:
+                    img_l = _comfy_utils.common_upscale(
+                        last_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "center"
+                    ).movedim(1, -1)
+                    hi_res_kfs["last"] = vae.encode(img_l).cpu()
+                    vae_used = True
+                if hi_res_kfs:
+                    report += f"\nFull-res keyframe re-anchor ({tgt_px_w}x{tgt_px_h}): {', '.join(hi_res_kfs.keys())}."
+                    logging.info(
+                        "[MiniMaxH3TemporalUpscaler] Re-encoded true %dx%d keyframe(s): %s.",
+                        tgt_px_w, tgt_px_h, ", ".join(hi_res_kfs.keys()),
+                    )
+            elif has_img_refs and ref_imgs_provided:
+                # Cap HD Ref2V re-encode at ~1.05 MP (1344x768 equivalent): 4x sharper than 384p refs
+                # while bounding static ref tokens (~1,008 tok/ref) so 960p/1088p Pass-3 windows stay in 8 GB VRAM.
+                tgt_area = min(float(tgt_px_w * tgt_px_h), 1344.0 * 768.0)
+                encoded_descs = []
+                for r_idx, (img, orig_blk) in enumerate(zip(ref_imgs_provided, first_img_refs)):
+                    ih, iw = int(img.shape[1]), int(img.shape[2])
+                    scale = min(1.0, math.sqrt(tgt_area / max(1, iw * ih)))
+                    tw = max(32, round(iw * scale / 32) * 32)
+                    th = max(32, round(ih * scale / 32) * 32)
+                    orig_cells = int(orig_blk.get("latent_h", 0)) * int(orig_blk.get("latent_w", 0))
+                    if (th // 16) * (tw // 16) <= orig_cells:
+                        continue
+                    img_r = _comfy_utils.common_upscale(
+                        img[:1].movedim(-1, 1), tw, th, "lanczos", "disabled"
+                    ).movedim(1, -1)
+                    hi_res_img_refs[r_idx] = (vae.encode(img_r).cpu(), th // 16, tw // 16)
+                    encoded_descs.append(f"ref{r_idx + 1}={tw}x{th}")
+                    vae_used = True
+                if encoded_descs:
+                    report += f"\nFull-res Ref2V re-encode: {', '.join(encoded_descs)}."
+                    logging.info(
+                        "[MiniMaxH3TemporalUpscaler] Re-encoded %d HD Ref2V reference image(s) for Pass 3: %s.",
+                        len(encoded_descs), ", ".join(encoded_descs),
+                    )
+            if vae_used and hasattr(vae, "patcher"):
                 model_management.unload_model_and_clones(vae.patcher)
                 model_management.soft_empty_cache()
-            report += f"\nFull-res keyframe re-anchor ({tgt_px_w}x{tgt_px_h}): {', '.join(hi_res_kfs.keys())}."
-            logging.info(
-                "[MiniMaxH3TemporalUpscaler] Re-encoded true %dx%d keyframe(s): %s.",
-                tgt_px_w, tgt_px_h, ", ".join(hi_res_kfs.keys()),
-            )
         adjusted = []
         upscaled_kf_cache = {}
         for embedding, metadata in conditioning:
@@ -986,7 +1136,16 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             refs = metadata.get("minimax_refs")
             if refs and (needs_temporal or needs_spatial):
                 new_refs = []
+                img_ref_idx = 0
                 for blk in refs:
+                    if isinstance(blk, dict) and blk.get("kind") == "image":
+                        if img_ref_idx in hi_res_img_refs:
+                            r_lat, r_lh, r_lw = hi_res_img_refs[img_ref_idx]
+                            new_refs.append({**blk, "latent": r_lat, "latent_h": r_lh, "latent_w": r_lw})
+                        else:
+                            new_refs.append(dict(blk))
+                        img_ref_idx += 1
+                        continue
                     if isinstance(blk, dict) and blk.get("kind") in ("video", "video_audio") and blk.get("latent") is not None:
                         rlat = blk["latent"]
                         if int(rlat.shape[2]) == int(video.shape[2]):
@@ -1081,6 +1240,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_1step_desmear",
                         "distilled_2step_polish",
                         "distilled_1step_polish",
+                        "taomate_2step",
+                        "openregen_ic_2step",
+                        "openregen_ic_up3",
                         "beta",
                         "simple",
                         "normal",
@@ -1168,6 +1330,18 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
         if scheduler == "distilled_2step_polish":
             tail = torch.tensor([0.65, 0.32, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] distilled_2step_polish -> 2 steps, tail=[0.65, 0.32, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "taomate_2step":
+            tail = torch.tensor([0.50, 0.3243, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] taomate_2step -> 2 steps, tail=[0.5, 0.3243, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "openregen_ic_2step":
+            tail = torch.tensor([0.72, 0.36, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] openregen_ic_2step -> 2 steps, tail=[0.72, 0.36, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "openregen_ic_up3":
+            tail = torch.tensor([0.834942, 0.696852, 0.468753, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] openregen_ic_up3 -> 3 steps, tail=[0.834942, 0.696852, 0.468753, 0.0]")
             return io.NodeOutput(tail)
 
         ms = model.get_model_object("model_sampling")
@@ -1639,12 +1813,19 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             free_gb = model_management.get_free_memory(vae.device) / (1024 ** 3)
         px_area = (int(video.shape[3]) * 16) * (int(video.shape[4]) * 16)
         area_scale = max(0.5, px_area / float(1344 * 768))
+        # Keep Sol-H3-VAE safely below WDDM spill on 8 GB GPUs at 1080p/2K
+        # (~0.38 GB per 5-latent block * area_scale on top of ~1.9 GB VAE weights + display reserve).
+        usable_act_gb = max(1.2, free_gb - 2.4)
         if free_gb >= 5.2 * area_scale:
             core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
         elif free_gb >= 3.8 * area_scale:
             core_blocks = 9   # up to 45 latent tokens
         else:
-            core_blocks = 6   # 30 latent tokens (~102 frames) for tight VRAM / 1080p+
+            max_total_blocks = max(3, int(usable_act_gb / (0.38 * area_scale)))
+            if num_blocks <= max_total_blocks:
+                core_blocks = num_blocks
+            else:
+                core_blocks = max(1, min(6, max_total_blocks - 2))
         halo_blocks = 0 if num_blocks <= core_blocks else 1
 
         chunk_max_t = min(total_t, (core_blocks + 2 * halo_blocks) * block_t)
@@ -1805,6 +1986,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
 
 
 _BYPASS_LORA_STATE_CACHE = {}
+_BYPASS_LORA_CACHE_MAX = 4
 
 
 def _load_cached_lora_sd(lora_name):
@@ -1812,9 +1994,13 @@ def _load_cached_lora_sd(lora_name):
     mtime = Path(path).stat().st_mtime
     cached = _BYPASS_LORA_STATE_CACHE.get(path)
     if cached is not None and cached[0] == mtime:
+        # Refresh LRU order
+        _BYPASS_LORA_STATE_CACHE[path] = _BYPASS_LORA_STATE_CACHE.pop(path)
         return cached[1]
     sd = comfy.utils.load_torch_file(path, safe_load=True)
-    _BYPASS_LORA_STATE_CACHE.clear()
+    sd = comfy.lora_convert.convert_lora(sd)
+    while len(_BYPASS_LORA_STATE_CACHE) >= _BYPASS_LORA_CACHE_MAX:
+        _BYPASS_LORA_STATE_CACHE.pop(next(iter(_BYPASS_LORA_STATE_CACHE)))
     _BYPASS_LORA_STATE_CACHE[path] = (mtime, sd)
     return sd
 
@@ -1905,6 +2091,8 @@ class _H3DiffusionCache:
                 "prev_in": None,
                 "prev_res": None,
                 "cached_sigma": None,
+                "prev2_res_cpu": None,
+                "prev2_sigma": None,
                 "accum_l1": 0.0,
                 "consec": 0,
                 "last_sigma": None,
@@ -1928,8 +2116,8 @@ class _H3DiffusionCache:
         layout_sig = (tuple(h.shape), h.dtype, target_ranges)
         if st["layout_sig"] != layout_sig or (st["last_sigma"] is not None and sigma > st["last_sigma"] + 1e-4):
             st.update(
-                prev_in=None, prev_res=None, cached_sigma=None, accum_l1=0.0,
-                consec=0, last_sigma=None, layout_sig=layout_sig,
+                prev_in=None, prev_res=None, cached_sigma=None, prev2_res_cpu=None,
+                prev2_sigma=None, accum_l1=0.0, consec=0, last_sigma=None, layout_sig=layout_sig,
             )
         st["last_sigma"] = sigma
 
@@ -1994,20 +2182,38 @@ class _H3DiffusionCache:
             st["consec"] += 1
             with comfy.model_prefetch.pause_malloc_graph():
                 out = h.clone()
+                pred_res = st["prev_res"]
+                t1 = st["cached_sigma"]
+                t2 = st["prev2_sigma"]
+                r2_cpu = st["prev2_res_cpu"]
+                if r2_cpu is not None and t1 is not None and t2 is not None and abs(t1 - t2) > 1e-5:
+                    dt_ratio = max(0.0, min(0.85, (t_base - t1) / (t1 - t2)))
+                    if dt_ratio > 1e-4:
+                        r1_f = pred_res.float()
+                        r2_f = r2_cpu.to(device=pred_res.device, dtype=torch.float32)
+                        pred_res = (r1_f + (0.50 * dt_ratio) * (r1_f - r2_f)).to(dtype=pred_res.dtype)
                 off = 0
                 for s, e in target_ranges:
                     n = e - s
-                    out[s:e] = out[s:e] + st["prev_res"][off:off + n].to(device=h.device, dtype=h.dtype)
+                    out[s:e] = out[s:e] + pred_res[off:off + n].to(device=h.device, dtype=h.dtype)
                     off += n
                 return out
 
         self.run_count += 1
         st["consec"] = 0
         st["accum_l1"] = 0.0
+        prev_res_old = st["prev_res"]
+        prev_sig_old = st["cached_sigma"]
         st["cached_sigma"] = t_base
         h_out = run_core(dm, h, t_emb, mod_segments, layout, transformer_options)
         with comfy.model_prefetch.pause_malloc_graph():
             out_pack = self._pack_ranges(h_out, target_ranges)
+            if prev_res_old is not None and prev_sig_old is not None and prev_sig_old > t_base + 1e-4:
+                st["prev2_res_cpu"] = prev_res_old.detach().to(device="cpu", dtype=torch.bfloat16)
+                st["prev2_sigma"] = prev_sig_old
+            else:
+                st["prev2_res_cpu"] = None
+                st["prev2_sigma"] = None
             st["prev_in"] = cur_in
             st["prev_res"] = out_pack - cur_in
         return h_out
@@ -2038,18 +2244,21 @@ def _find_sparse_attn_patch(model_patcher):
 
 
 def _estimate_h3_tokens(latent_image, latent_shapes, conds):
-    """Return (video_t, video_h, video_w, video_tokens, ref_tokens) for a MiniMax H3 sampling call."""
+    """Return (video_t, video_h, video_w, video_tokens, static_ref_tokens, synced_ref_tok_per_t)."""
     vid_shape = None
     if latent_shapes and len(latent_shapes) >= 1 and len(latent_shapes[0]) == 5:
         vid_shape = latent_shapes[0]
+    elif isinstance(latent_image, NestedTensor) and latent_image.tensors and latent_image.tensors[0].ndim == 5:
+        vid_shape = tuple(latent_image.tensors[0].shape)
     elif torch.is_tensor(latent_image) and latent_image.ndim == 5:
         vid_shape = tuple(latent_image.shape)
     if vid_shape is None:
-        return 0, 0, 0, 0, 0
+        return 0, 0, 0, 0, 0, 0
     t, h, w = int(vid_shape[2]), int(vid_shape[3]), int(vid_shape[4])
     tokens_per_t = max(1, (h // 2) * (w // 2))
     vid_tokens = t * tokens_per_t
-    ref_tokens = 0
+    static_ref_tokens = 0
+    synced_ref_tok_per_t = 0
     seen_ids = set()
     for cond_list in (conds or {}).values():
         if not isinstance(cond_list, (list, tuple)):
@@ -2064,10 +2273,430 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
                     continue
                 seen_ids.add(rid)
                 if r.get("kind") in ("video", "video_audio") and r.get("latent_t"):
-                    ref_tokens += int(r["latent_t"]) * (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+                    rt = int(r["latent_t"])
+                    r_per_t = (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+                    if rt == t:
+                        synced_ref_tok_per_t += r_per_t
+                    else:
+                        static_ref_tokens += rt * r_per_t
                 elif r.get("kind") == "image" and r.get("latent_h"):
-                    ref_tokens += (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
-    return t, h, w, vid_tokens, ref_tokens
+                    static_ref_tokens += (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+    return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
+
+
+_H3_ACTIVE_PASS_CONTEXT = []
+_H3_LAST_PASS1_AREA = [0]
+
+
+def _get_active_pass_context():
+    return _H3_ACTIVE_PASS_CONTEXT[-1] if _H3_ACTIVE_PASS_CONTEXT else (1, 1.0)
+
+
+def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t):
+    lat_area = int(h_lat) * int(w_lat)
+    if start_sigma > 0.92:
+        if lat_area > 0:
+            _H3_LAST_PASS1_AREA[0] = lat_area
+        return 1
+    p1_area = _H3_LAST_PASS1_AREA[0]
+    is_upscaled = (lat_area > int(p1_area * 1.25)) if p1_area > 0 else (lat_area > 2200)
+    return 3 if (is_upscaled or synced_ref_per_t > 0) else 2
+
+
+def _estimate_active_bypass_lora_gb(model_patcher, pass_id, start_sigma):
+    if model_patcher is None:
+        return 0.0
+    stack = getattr(model_patcher, "model_options", {}).get("_h3_bypass_lora_stack")
+    if not stack:
+        return 0.22 if getattr(model_patcher, "injections", None) else 0.0
+    total_bytes = 0
+    seen_adapters = set()
+    for _, adapter, strength, gate_mode, split_sigma in stack:
+        if abs(float(strength)) < 1e-6:
+            continue
+        if gate_mode is not None and not _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
+            continue
+        aid = id(adapter)
+        if aid in seen_adapters:
+            continue
+        seen_adapters.add(aid)
+        ws = getattr(adapter, "weights", None)
+        if isinstance(ws, (list, tuple)):
+            for w in ws:
+                if torch.is_tensor(w):
+                    # Cast to bf16/fp16 (2 bytes/elem) at inject time on quantized models
+                    total_bytes += int(w.numel()) * min(2, int(w.element_size()))
+        elif torch.is_tensor(ws):
+            total_bytes += int(ws.numel()) * min(2, int(ws.element_size()))
+    return total_bytes / (1024 ** 3)
+
+
+def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
+    sigmas = kwargs.get("sigmas")
+    if sigmas is None and len(args) > 3:
+        sigmas = args[3]
+    latent_image = kwargs.get("latent_image")
+    if latent_image is None and len(args) > 1:
+        latent_image = args[1]
+    latent_shapes = kwargs.get("latent_shapes")
+    guider = getattr(sample_fn, "class_obj", None)
+    start_sigma = float(sigmas[0].item()) if (torch.is_tensor(sigmas) and sigmas.numel() > 0) else 1.0
+    _, h_lat, w_lat, _, _, synced_ref_per_t = _estimate_h3_tokens(
+        latent_image, latent_shapes, getattr(guider, "conds", None) if guider is not None else None
+    )
+    pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+    hooks = None
+    if guider is not None and getattr(guider, "model_patcher", None) is not None:
+        hooks = guider.model_patcher.model_options.get("_h3_bypass_hooks")
+    _H3_ACTIVE_PASS_CONTEXT.append((pass_id, start_sigma))
+    try:
+        if hooks:
+            changed = False
+            for hk in hooks:
+                if hk.sync_for_pass(pass_id, start_sigma):
+                    changed = True
+            if changed:
+                model_management.soft_empty_cache()
+        return sample_fn(*args, **kwargs)
+    finally:
+        _H3_ACTIVE_PASS_CONTEXT.pop()
+
+
+def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
+    if gate_mode is None or gate_mode == "all":
+        return True
+    if gate_mode == "p1":
+        return pass_id == 1
+    if gate_mode == "p2":
+        return pass_id == 2
+    if gate_mode == "p3":
+        return pass_id == 3
+    if gate_mode == "p12":
+        return pass_id in (1, 2)
+    if gate_mode == "p23":
+        return pass_id in (2, 3)
+    if gate_mode == "gt":
+        return start_sigma > split_sigma
+    if gate_mode == "le":
+        return start_sigma <= split_sigma
+    return True
+
+
+class _MultiBypassForwardHook:
+    """Single per-module bypass hook supporting N stacked LoRAs with chunked in-place addmm_ and clean VRAM eject."""
+
+    def __init__(self, module, entries):
+        self.module = module
+        # entries: list of (adapter, strength, gate_mode, split_sigma)
+        self.entries = list(entries)
+        self.has_gated = any(e[2] is not None for e in self.entries)
+        self.injected = False
+        self._compute_dtype = None
+        self._active_key = None
+        self.original_forward = None
+        self.original_force_forward = False
+        self.gpu_entries = None
+
+    def inject(self, compute_dtype=None):
+        if self.injected:
+            return
+        self.injected = True
+        self._compute_dtype = compute_dtype
+        pass_id, start_sigma = _get_active_pass_context()
+        self.sync_for_pass(pass_id, start_sigma)
+
+    def sync_for_pass(self, pass_id, start_sigma):
+        if not self.injected:
+            return False
+        active_indices = tuple(
+            idx
+            for idx, (_, strength, gate_mode, split_sigma) in enumerate(self.entries)
+            if abs(float(strength)) >= 1e-6
+            and (gate_mode is None or _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma))
+        )
+        if active_indices == self._active_key:
+            return False
+
+        self.gpu_entries = None
+        if not active_indices:
+            if self.original_forward is not None:
+                self.module.forward = self.original_forward
+                self.module.comfy_force_forward = self.original_force_forward
+                self.original_forward = None
+            self._active_key = ()
+            return True
+
+        import comfy.weight_adapter.bypass as _bypass_mod
+        import comfy.weight_adapter.lora as _lora_mod
+
+        device = model_management.get_torch_device()
+        dtype = None
+        if hasattr(self.module, "weight") and self.module.weight is not None:
+            w_dt = self.module.weight.dtype
+            if w_dt in (torch.float32, torch.float16, torch.bfloat16):
+                dtype = w_dt
+        if dtype is None and self._compute_dtype in (torch.float16, torch.bfloat16):
+            dtype = self._compute_dtype
+
+        mod_info = _bypass_mod.get_module_type_info(self.module)
+        prepared = []
+        for idx in active_indices:
+            adapter, strength, gate_mode, split_sigma = self.entries[idx]
+            if (
+                isinstance(adapter, _lora_mod.LoRAAdapter)
+                and not mod_info["is_conv"]
+                and adapter.weights is not None
+                and adapter.weights[3] is None
+                and adapter.weights[4] is None
+            ):
+                up, down, alpha = adapter.weights[0], adapter.weights[1], adapter.weights[2]
+                rank = down.shape[0]
+                scale = (float(alpha) / float(rank) if alpha is not None else 1.0) * float(strength)
+                if abs(scale) < 1e-12:
+                    continue
+                up_g = up.to(device=device, dtype=dtype) if dtype is not None else up.to(device=device)
+                down_g = down.to(device=device, dtype=dtype) if dtype is not None else down.to(device=device)
+                prepared.append(["linear_lora", up_g, down_g, scale, gate_mode, split_sigma])
+            else:
+                import copy as _copy
+
+                adp = _copy.copy(adapter)
+                adp.multiplier = float(strength)
+                adp.is_conv = mod_info["is_conv"]
+                adp.conv_dim = mod_info["conv_dim"]
+                adp.kernel_size = mod_info["kernel_size"]
+                adp.in_channels = mod_info["in_channels"]
+                adp.out_channels = mod_info["out_channels"]
+                adp.kw_dict = (
+                    {
+                        "stride": mod_info["stride"],
+                        "padding": mod_info["padding"],
+                        "dilation": mod_info["dilation"],
+                        "groups": mod_info["groups"],
+                    }
+                    if mod_info["is_conv"]
+                    else {}
+                )
+                if hasattr(adp, "weights") and adp.weights is not None:
+                    ws = adp.weights
+                    if isinstance(ws, (list, tuple)):
+                        moved = [
+                            (w.to(device=device, dtype=dtype) if dtype is not None else w.to(device=device))
+                            if isinstance(w, torch.Tensor)
+                            else w
+                            for w in ws
+                        ]
+                        adp.weights = tuple(moved) if isinstance(ws, tuple) else moved
+                    elif isinstance(ws, torch.Tensor):
+                        adp.weights = ws.to(device=device, dtype=dtype) if dtype is not None else ws.to(device=device)
+                prepared.append(["generic", adp, gate_mode, split_sigma])
+
+        self.gpu_entries = prepared
+        if self.original_forward is None:
+            self.original_forward = self.module.forward
+            self.original_force_forward = getattr(self.module, "comfy_force_forward", False)
+            self.module.comfy_force_forward = True
+            self.module.forward = self._forward
+        self._active_key = active_indices
+        return True
+
+    def _forward(self, x, *args, **kwargs):
+        base_out = self.original_forward(x, *args, **kwargs)
+        entries = self.gpu_entries
+        if not entries:
+            return base_out
+        x2 = None
+        o2 = None
+        n = 0
+        for entry in entries:
+            kind = entry[0]
+            if kind == "linear_lora":
+                up, down, scale = entry[1], entry[2], entry[3]
+                if up.dtype != x.dtype:
+                    up = up.to(dtype=x.dtype)
+                    entry[1] = up
+                if down.dtype != x.dtype:
+                    down = down.to(dtype=x.dtype)
+                    entry[2] = down
+                if x2 is None:
+                    x2 = x.reshape(-1, x.shape[-1])
+                    if not base_out.is_contiguous():
+                        base_out = base_out.contiguous()
+                    o2 = base_out.reshape(-1, base_out.shape[-1])
+                    n = x2.shape[0]
+                for i in range(0, n, 16384):
+                    h = F.linear(x2[i:i + 16384], down)
+                    o2[i:i + 16384].addmm_(h, up.t(), alpha=scale)
+            else:
+                adp = entry[1]
+                base_out = adp.g(base_out + adp.h(x, base_out))
+                x2 = None
+                o2 = None
+        return base_out
+
+    def eject(self):
+        if self.original_forward is not None:
+            self.module.forward = self.original_forward
+            self.module.comfy_force_forward = self.original_force_forward
+            self.original_forward = None
+        self.gpu_entries = None
+        self.injected = False
+        self._active_key = None
+
+
+def _get_submodule_by_key(model, key):
+    module = model
+    try:
+        for part in key.split("."):
+            module = module[int(part)] if part.isdigit() else getattr(module, part)
+        return module
+    except (AttributeError, IndexError, KeyError):
+        return None
+
+
+def _append_bypass_lora_stack(model, loaded_specs):
+    """Stack one or more loaded bypass LoRA dicts onto model without overwriting previous bypass LoRAs.
+
+    loaded_specs: list of (loaded_dict, strength, gate_mode, split_sigma)
+      - gate_mode: None (all passes), 'gt' (start_sigma > split_sigma), or 'le' (start_sigma <= split_sigma).
+    """
+    m = model.clone()
+    prev_stack = list(m.model_options.get("_h3_bypass_lora_stack", ()))
+    model_sd_keys = set(m.model.state_dict().keys())
+    added_hooks = 0
+    matched_keys = set()
+
+    for loaded, strength, gate_mode, split_sigma in loaded_specs:
+        strength = float(strength)
+        if abs(strength) < 1e-6 or not loaded:
+            continue
+        regular_patches = {}
+        for key, patch_data in loaded.items():
+            if isinstance(patch_data, _weight_adapter.WeightAdapterBase):
+                if key in model_sd_keys:
+                    mod_key = key[:-7] if key.endswith(".weight") else key
+                    prev_stack.append((mod_key, patch_data, strength, gate_mode, float(split_sigma)))
+                    added_hooks += 1
+                    matched_keys.add(key)
+            else:
+                regular_patches[key] = patch_data
+        if regular_patches:
+            matched_keys.update(m.add_patches(regular_patches, strength))
+
+    if not prev_stack:
+        return m, matched_keys
+
+    grouped = {}
+    has_gated = False
+    for mod_key, adapter, strength, gate_mode, split_sigma in prev_stack:
+        grouped.setdefault(mod_key, []).append((adapter, strength, gate_mode, split_sigma))
+        if gate_mode is not None:
+            has_gated = True
+
+    hooks = []
+    for mod_key, entries in grouped.items():
+        module = _get_submodule_by_key(m.model, mod_key)
+        if module is not None and hasattr(module, "weight"):
+            hooks.append(_MultiBypassForwardHook(module, entries))
+
+    if hooks:
+        def _inject_all(model_patcher):
+            comp_dt = getattr(getattr(model_patcher, "model", None), "manual_cast_dtype", None)
+            if comp_dt not in (torch.float16, torch.bfloat16):
+                try:
+                    md = model_patcher.model_dtype()
+                    if md in (torch.float16, torch.bfloat16):
+                        comp_dt = md
+                except Exception:
+                    comp_dt = None
+            if comp_dt not in (torch.float16, torch.bfloat16):
+                comp_dt = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
+            for hk in hooks:
+                hk.inject(compute_dtype=comp_dt)
+
+        def _eject_all(model_patcher):
+            for hk in hooks:
+                hk.eject()
+
+        m.set_injections(
+            "bypass_lora",
+            [comfy.patcher_extension.PatcherInjection(inject=_inject_all, eject=_eject_all)],
+        )
+        m.model_options["_h3_bypass_lora_stack"] = prev_stack
+        m.model_options["_h3_bypass_hooks"] = hooks
+        if has_gated:
+            m.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+                "MiniMaxH3_bypass_lora_gate",
+                _h3_bypass_gate_wrapper,
+            )
+    return m, matched_keys
+
+
+def _install_fast_bypass_lora_patch():
+    """Enable chunked in-place addmm_ bypass LoRAs and true multi-LoRA stacking on native LoraLoaderBypassModelOnly."""
+    try:
+        import comfy.weight_adapter.bypass as _bypass_mod
+        import comfy.weight_adapter.lora as _lora_mod
+        import comfy.sd as _comfy_sd
+
+        if not getattr(_comfy_sd, "_h3_multi_bypass_patched", False):
+            _orig_load_bypass = _comfy_sd.load_bypass_lora_for_models
+
+            def _h3_stacking_load_bypass(model, clip, lora, strength_model, strength_clip):
+                if model is None:
+                    return _orig_load_bypass(model, clip, lora, strength_model, strength_clip)
+                key_map = comfy.lora.model_lora_keys_unet(model.model, {})
+                conv_lora = comfy.lora_convert.convert_lora(lora)
+                loaded = comfy.lora.load_lora(conv_lora, key_map)
+                new_model, _ = _append_bypass_lora_stack(model, [(loaded, strength_model, None, 0.90)])
+                new_clip = None
+                if clip is not None:
+                    _, new_clip = _orig_load_bypass(None, clip, lora, 0.0, strength_clip)
+                return (new_model, new_clip)
+
+            _comfy_sd.load_bypass_lora_for_models = _h3_stacking_load_bypass
+            _comfy_sd._h3_multi_bypass_patched = True
+
+        if getattr(_bypass_mod.BypassForwardHook, "_h3_fast_addmm_patched", False):
+            return
+        _orig_bypass_fwd = _bypass_mod.BypassForwardHook._bypass_forward
+
+        def _h3_fast_bypass_forward(self, x, *args, **kwargs):
+            adapter = self.adapter
+            if (
+                isinstance(adapter, _lora_mod.LoRAAdapter)
+                and not getattr(adapter, "is_conv", False)
+                and adapter.weights is not None
+                and adapter.weights[3] is None
+                and adapter.weights[4] is None
+            ):
+                base_out = self.original_forward(x, *args, **kwargs)
+                up, down, alpha = adapter.weights[0], adapter.weights[1], adapter.weights[2]
+                rank = down.shape[0]
+                scale = (float(alpha) / float(rank) if alpha is not None else 1.0) * float(getattr(adapter, "multiplier", 1.0))
+                if abs(scale) < 1e-12:
+                    return base_out
+                if up.dtype != x.dtype:
+                    up = up.to(dtype=x.dtype)
+                if down.dtype != x.dtype:
+                    down = down.to(dtype=x.dtype)
+                x2 = x.reshape(-1, x.shape[-1])
+                o2 = base_out.reshape(-1, base_out.shape[-1])
+                if not o2.is_contiguous():
+                    base_out = base_out.contiguous()
+                    o2 = base_out.reshape(-1, base_out.shape[-1])
+                n = x2.shape[0]
+                for i in range(0, n, 16384):
+                    h = F.linear(x2[i:i + 16384], down)
+                    o2[i:i + 16384].addmm_(h, up.t(), alpha=scale)
+                return base_out
+            return _orig_bypass_fwd(self, x, *args, **kwargs)
+
+        _bypass_mod.BypassForwardHook._bypass_forward = _h3_fast_bypass_forward
+        _bypass_mod.BypassForwardHook._h3_fast_addmm_patched = True
+    except Exception:
+        pass
 
 
 class MiniMaxH3FastPatch(io.ComfyNode):
@@ -2096,19 +2725,19 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 ),
                 io.Float.Input(
                     "spark_keep_percent",
-                    default=10.0,
+                    default=20.0,
                     min=5.0,
                     max=95.0,
                     step=1.0,
-                    tooltip="Percent of key blocks Spark-Attn keeps exact (10% matches 12-15% visually; Pass-3 1-step polish auto-tightens to 8% with auto_oom_guard).",
+                    tooltip="Percent of key blocks Spark-Attn keeps exact (20% matches ComfyUI default for crisp detail; Pass 1 stays 100% dense up to 24K tokens under auto_spark).",
                 ),
                 io.Int.Input(
                     "spark_min_tokens",
-                    default=8192,
+                    default=16384,
                     min=0,
                     max=1 << 20,
                     step=512,
-                    tooltip="Sequences shorter than this stay dense on Comfy Kitchen INT8 attention (8192 accelerates 384p dilated Pass 2 while keeping 672x384 Pass 1 dense).",
+                    tooltip="Sequences shorter than this stay dense on Comfy Kitchen INT8 attention (under auto_spark, Pass 1 automatically stays dense up to 24K tokens to protect 5s-10s base quality).",
                 ),
                 io.Combo.Input(
                     "ref_sparsity",
@@ -2172,8 +2801,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         cls,
         model,
         attention_mode="auto_spark",
-        spark_keep_percent=10.0,
-        spark_min_tokens=8192,
+        spark_keep_percent=20.0,
+        spark_min_tokens=16384,
         ref_sparsity="exact_kv_and_rows",
         bypass_lora="none",
         bypass_lora_strength=1.0,
@@ -2187,6 +2816,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
     ):
         if torch.cuda.is_available() and hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
             torch.backends.cuda.matmul.allow_fp16_accumulation = bool(fp16_accumulation)
+
+        _install_fast_bypass_lora_patch()
 
         # Enable chunked SwiGLU MLP on long HD sequences (>8192 tokens) to cut peak activation VRAM by ~0.8-1.2 GB
         # with bit-identical math and zero malloc_graph breaks, keeping 3-5s dilated 768p clips full-context on 8 GB GPUs.
@@ -2217,35 +2848,14 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         # Unified single BypassInjectionManager for both shared bypass_lora and Pass-2-gated refiner LoRA.
         use_main = bypass_lora and bypass_lora != "none" and abs(float(bypass_lora_strength)) > 1e-6
         use_p2 = pass2_refiner_lora and pass2_refiner_lora != "none" and float(pass2_refiner_strength) > 1e-6
-        p2_gate = [0.0]
         if use_main or use_p2:
-            manager = _weight_adapter.BypassInjectionManager()
             key_map = comfy.lora.model_lora_keys_unet(m.model, {})
+            specs = []
             if use_main:
-                loaded = comfy.lora.load_lora(_load_cached_lora_sd(bypass_lora), key_map)
-                for key, adapter in loaded.items():
-                    if isinstance(adapter, _weight_adapter.WeightAdapterBase):
-                        manager.add_adapter(key, adapter, strength=float(bypass_lora_strength))
+                specs.append((comfy.lora.load_lora(_load_cached_lora_sd(bypass_lora), key_map), float(bypass_lora_strength), None, 0.90))
             if use_p2:
-                loaded = comfy.lora.load_lora(_load_cached_lora_sd(pass2_refiner_lora), key_map)
-                for key, adapter in loaded.items():
-                    if isinstance(adapter, _weight_adapter.WeightAdapterBase):
-                        orig_h = adapter.h
-
-                        def _make_gated_h(fn, gate):
-                            def _gated_h(x, base_out):
-                                g = gate[0]
-                                if g == 0.0:
-                                    return 0
-                                out = fn(x, base_out)
-                                return out if g == 1.0 else out * g
-
-                            return _gated_h
-
-                        adapter.h = _make_gated_h(orig_h, p2_gate)
-                        manager.add_adapter(key, adapter, strength=float(pass2_refiner_strength))
-            m = m.clone()
-            m.set_injections("bypass_lora", manager.create_injections(m.model))
+                specs.append((comfy.lora.load_lora(_load_cached_lora_sd(pass2_refiner_lora), key_map), float(pass2_refiner_strength), "le", float(pass2_max_sigma)))
+            m, _ = _append_bypass_lora_stack(m, specs)
 
         eff_min = 0 if attention_mode == "spark_always" else int(spark_min_tokens)
         if attention_mode in ("auto_spark", "spark_always", "sol_attn", "sla"):
@@ -2328,35 +2938,83 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 n_steps = max(0, len(sigmas) - 1) if torch.is_tensor(sigmas) else 0
                 start_sigma = float(sigmas[0].item()) if (torch.is_tensor(sigmas) and sigmas.numel() > 0) else 1.0
                 is_pass2 = start_sigma <= max_sig
-                p2_gate[0] = 1.0 if (use_p2 and is_pass2) else 0.0
+                is_refine = start_sigma < 0.99
                 if cache_obj is not None:
                     cache_obj.reset()
                     cache_obj.total_steps = max(1, n_steps)
-                    cache_obj.enabled = (not is_pass2) and (n_steps >= 8)
+                    cache_obj.enabled = (not is_refine) and (n_steps >= 8)
 
                 guider = getattr(sample_fn, "class_obj", None)
                 saved_dense_blocks = None
                 saved_topk_ratio = None
                 saved_sink_cond = None
+                saved_min_tokens = None
+                saved_sigma_start = None
                 added_ctx_handler = False
                 ctx_mem_scale[0] = 1.0
                 if oom_guard_on and guider is not None:
-                    t_lat, h_lat, w_lat, vid_tok, ref_tok = _estimate_h3_tokens(
+                    t_lat, h_lat, w_lat, vid_tok, static_ref_tok, synced_ref_per_t = _estimate_h3_tokens(
                         latent_image, latent_shapes, getattr(guider, "conds", None)
                     )
+                    ref_tok = static_ref_tok + synced_ref_per_t * t_lat
                     total_tok = vid_tok + ref_tok
                     if total_tok > 0 and t_lat > 0:
                         vram_gb = 8.0
                         dev = getattr(guider.model_patcher, "load_device", None)
                         if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
                             vram_gb = torch.cuda.get_device_properties(dev).total_memory / (1024 ** 3)
-                        vram_scale = max(0.75, vram_gb / 8.0)
-                        has_active_lora = use_main or (use_p2 and is_pass2)
+                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+                        active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
+                        excess_lora_gb = max(0.0, active_lora_gb - 0.20)
+                        accum_gb = max(0.0, (vid_tok - 120_000) / 180_000.0)
+                        extra_res_gb = max(0.0, (model_management.extra_reserved_memory() / (1024 ** 3)) - 2.0)
+                        eff_topk = float(getattr(sparse_patch, "topk_ratio", 0.10)) if sparse_patch is not None else 0.10
+                        spark_extra_gb = max(0.0, (eff_topk - 0.10) * 6.0) if (is_refine and total_tok > 50_000) else 0.0
+                        eff_vram_gb = max(3.2, vram_gb - excess_lora_gb * 2.2 - accum_gb - extra_res_gb - spark_extra_gb)
+                        vram_scale = max(0.35, eff_vram_gb / 8.0)
+                        has_active_lora = (
+                            use_main
+                            or (use_p2 and is_pass2)
+                            or active_lora_gb > 0.01
+                        )
                         dense_budget = int(28_000 * vram_scale)
-                        full_ctx_budget = int((54_000 if has_active_lora else 68_000) * vram_scale)
+                        full_ctx_budget = int((74_000 if has_active_lora else 78_000) * vram_scale)
+                        # Pass-1 Quality Guard: 5s-10s clips (10K-22K tokens) should never suffer 10% Spark-Attn
+                        # from step 1 while forming global lighting, faces, and composition. Keep Pass 1 dense
+                        # up to 24K tokens (under auto_spark), and if larger keep the first 25% of steps dense + >=20% Spark.
+                        if (
+                            not is_refine
+                            and attention_mode == "auto_spark"
+                            and sparse_patch is not None
+                            and getattr(sparse_patch, "spark_attn", False)
+                        ):
+                            p1_dense_cap = min(24_000, dense_budget)
+                            if total_tok < p1_dense_cap and sparse_patch.min_tokens < p1_dense_cap:
+                                saved_min_tokens = sparse_patch.min_tokens
+                                sparse_patch.min_tokens = p1_dense_cap
+                                logging.info(
+                                    "[MiniMaxH3FastPatch] Pass-1 Quality Guard: %d tokens < %d -> keeping Pass 1 100%% dense.",
+                                    total_tok, p1_dense_cap,
+                                )
+                            elif total_tok >= p1_dense_cap:
+                                if getattr(sparse_patch, "topk_ratio", 0.0) < 0.20:
+                                    saved_topk_ratio = sparse_patch.topk_ratio
+                                    sparse_patch.topk_ratio = 0.20
+                                try:
+                                    ms_obj = guider.model_patcher.get_model_object("model_sampling")
+                                    p1_sig_start = float(ms_obj.percent_to_sigma(0.25))
+                                    if getattr(sparse_patch, "sigma_start", 1e9) > p1_sig_start:
+                                        saved_sigma_start = sparse_patch.sigma_start
+                                        sparse_patch.sigma_start = p1_sig_start
+                                except Exception:
+                                    pass
+                                logging.info(
+                                    "[MiniMaxH3FastPatch] Pass-1 Quality Guard: %d tokens >= %d -> dense first 25%% steps, >=20%% Spark afterward.",
+                                    total_tok, p1_dense_cap,
+                                )
                         drop_dense = (
                             total_tok > dense_budget
-                            or (is_pass2 and total_tok >= max(8192, eff_min))
+                            or (is_refine and total_tok >= max(8192, eff_min))
                         )
                         if drop_dense and sparse_patch is not None and sparse_patch.dense_blocks:
                             saved_dense_blocks = sparse_patch.dense_blocks
@@ -2365,36 +3023,74 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%.1f GB GPU); switching all blocks to sparse attention (saves ~1.2 GB VRAM & 0 graph breaks).",
                                 total_tok, vram_gb,
                             )
-                        # On high-token 1-step Pass-3 spatial polish, audio output is discarded (Pass-1 audio is used),
-                        # and spark 8% + exact_kv matches spark 12% pixel-for-pixel while saving ~3-5s per clip.
+                        # On full-length OpenRegenerate-IC video refs, text_and_audio routes IC ref tokens cleanly
+                        # through Spark-Attn (both faster and +0.5 dB higher adherence than exact_kv/exact_kv_and_rows),
+                        # while Pass-1 Ref2V image refs keep exact_kv_and_rows.
                         if (
-                            is_pass2
+                            synced_ref_per_t > 0
+                            and sparse_patch is not None
+                            and getattr(sparse_patch, "spark_attn", False)
+                        ):
+                            if getattr(sparse_patch, "sink_conditioning", "") != "text_and_audio":
+                                saved_sink_cond = sparse_patch.sink_conditioning
+                                sparse_patch.sink_conditioning = "text_and_audio"
+                            if is_refine and total_tok > dense_budget and getattr(sparse_patch, "topk_ratio", 0.0) > 0.08:
+                                saved_topk_ratio = sparse_patch.topk_ratio
+                                sparse_patch.topk_ratio = 0.08
+                        # On high-token 1-step Pass-3 spatial polish (no IC ref), spark 8% + exact_kv matches spark 12%
+                        # while saving ~3-5s per clip.
+                        elif (
+                            is_refine
                             and n_steps == 1
                             and total_tok > dense_budget
                             and sparse_patch is not None
                             and getattr(sparse_patch, "spark_attn", False)
                         ):
-                            if getattr(sparse_patch, "topk_ratio", 0.0) > 0.08:
+                            if getattr(sparse_patch, "topk_ratio", 0.0) > 0.12:
                                 saved_topk_ratio = sparse_patch.topk_ratio
-                                sparse_patch.topk_ratio = 0.08
+                                sparse_patch.topk_ratio = 0.12
                             if ref_tok == 0 and getattr(sparse_patch, "sink_conditioning", "") in ("exact_kv_and_rows", "text_and_audio"):
                                 saved_sink_cond = sparse_patch.sink_conditioning
                                 sparse_patch.sink_conditioning = "exact_kv"
                         if total_tok > full_ctx_budget and "context_handler" not in guider.model_options:
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
-                            win_budget = int((36_000 if has_active_lora else 46_000) * vram_scale)
-                            avail_tok = max(12_000, win_budget - ref_tok)
-                            raw_t = max(7, avail_tok // tokens_per_t)
+                            eff_tokens_per_t = tokens_per_t + synced_ref_per_t
+                            win_budget = int((68_000 if has_active_lora else 72_000) * vram_scale)
+                            avail_tok = max(12_000, win_budget - static_ref_tok)
+                            raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
                             max_win_t = max(7, ((raw_t - 2) // 5) * 5 + 2)
                             if max_win_t < t_lat:
-                                ov_t = 7 if max_win_t >= 17 else 2
+                                # Full-length IC video refs already anchor cross-window continuity, so 2t (5f) overlap
+                                # avoids ~3.5x redundant overlap compute while staying seam-free on 10s+ clips.
+                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17) else 7
                                 # Shrink window to minimal 5*k+2 size keeping the same window count (avoids wasted overlap)
                                 stride_max = max(1, max_win_t - ov_t)
                                 n_wins = max(2, math.ceil((t_lat - ov_t) / stride_max))
                                 min_win_raw = math.ceil((t_lat + (n_wins - 1) * ov_t) / n_wins)
                                 win_t = min(max_win_t, max(ov_t + 5, ((min_win_raw - 2 + 4) // 5) * 5 + 2))
                                 ctx_mem_scale[0] = float(win_t) / float(t_lat)
+                                # Evict finished auxiliary models (e.g. 658 MB LatentUpscaler, 576 MB AudioVAE)
+                                # before high-res windowed Pass 3 so comfy_aimdo has maximum VRAM headroom.
+                                try:
+                                    cur_mp = guider.model_patcher
+                                    unloaded_aux = []
+                                    for idx_m in range(len(model_management.current_loaded_models) - 1, -1, -1):
+                                        lm = model_management.current_loaded_models[idx_m]
+                                        if lm.model is cur_mp or lm.model.is_clone(cur_mp):
+                                            continue
+                                        cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
+                                        if cls_name in ("MiniMaxH3LatentUpscaler", "MiniMaxH3AudioVAE", "AutoencoderKL"):
+                                            lm.model_unload()
+                                            model_management.current_loaded_models.pop(idx_m)
+                                            unloaded_aux.append(cls_name)
+                                    if unloaded_aux:
+                                        logging.info(
+                                            "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before Pass-3 windows: %s.",
+                                            ", ".join(unloaded_aux),
+                                        )
+                                except Exception:
+                                    pass
                                 model_management.soft_empty_cache()
                                 ctx_kwargs = dict(
                                     context_schedule=comfy.context_windows.get_matching_context_schedule(
@@ -2411,7 +3107,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     freenoise=False,
                                     causal_window_fix=False,
                                 )
-                                if not is_pass2 and n_steps >= 4:
+                                if not is_refine and n_steps >= 4:
                                     try:
                                         guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(
                                             **ctx_kwargs, sequential_steps=2, sequential_carry=2,
@@ -2422,9 +3118,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
                                 added_ctx_handler = True
                                 logging.info(
-                                    "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d); "
+                                    "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d, active_lora=%.2f GB, eff_vram=%.1f GB); "
                                     "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df).",
-                                    total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget,
+                                    total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget, active_lora_gb, eff_vram_gb,
                                     win_t, ((win_t - 2) // 5) * 17 + 5, ov_t, ((ov_t - 2) // 5) * 17 + 5,
                                 )
                 try:
@@ -2437,6 +3133,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         sparse_patch.topk_ratio = saved_topk_ratio
                     if saved_sink_cond is not None and sparse_patch is not None:
                         sparse_patch.sink_conditioning = saved_sink_cond
+                    if saved_min_tokens is not None and sparse_patch is not None:
+                        sparse_patch.min_tokens = saved_min_tokens
+                    if saved_sigma_start is not None and sparse_patch is not None:
+                        sparse_patch.sigma_start = saved_sigma_start
                     if added_ctx_handler and guider is not None:
                         guider.model_options.pop("context_handler", None)
                     if cache_obj is not None and cache_obj.enabled and (cache_obj.run_count + cache_obj.skip_count > 0):
@@ -2444,18 +3144,455 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             "[MiniMaxH3FastPatch] DiffusionCache Pass 1: ran %d, skipped %d of %d steps.",
                             cache_obj.run_count, cache_obj.skip_count, cache_obj.run_count + cache_obj.skip_count,
                         )
-                    p2_gate[0] = 0.0
                     if cache_obj is not None:
                         cache_obj.enabled = False
                         cache_obj.reset()
 
             m.add_wrapper(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, _outer_sample_gate)
 
+        # Continuous-ODE final-step IC-ref drop: strips full-length IC video refs tagged with ic_drop_sigma
+        # once sigma <= ic_drop_sigma (keeps IC LoRA + image refs + keyframes intact; ~39% faster final step).
+        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options={}, minimax_payload=None, **kwargs):
+            payload = minimax_payload
+            if isinstance(payload, dict) and payload.get("refs"):
+                sigma_v = float(timestep.flatten()[0].item()) / 1000.0
+                vt = int(x[0].shape[2])
+                kept = []
+                dropped = False
+                for blk in payload["refs"]:
+                    drop_at = float(blk.get("ic_drop_sigma", 0.0) or 0.0) if isinstance(blk, dict) else 0.0
+                    if (
+                        drop_at > 0.0
+                        and sigma_v <= drop_at
+                        and blk.get("kind") in ("video", "video_audio")
+                        and int(blk.get("latent_t", -1)) == vt
+                    ):
+                        dropped = True
+                        continue
+                    kept.append(blk)
+                if dropped:
+                    payload = {k: v for k, v in payload.items() if k != "layout"}
+                    payload["refs"] = kept
+                    kfs = payload.get("keyframes") or []
+                    payload["cond_video_latents"] = (
+                        [kf["latent"] for kf in kfs if kf.get("latent") is not None]
+                        + [r["latent"] for r in kept if isinstance(r, dict) and "latent" in r]
+                    )
+                    payload["cond_audio_latents"] = (
+                        [kf["audio_latent"] for kf in kfs if kf.get("audio_latent") is not None]
+                        + [r["audio_latent"] for r in kept if isinstance(r, dict) and r.get("audio_latent") is not None]
+                    )
+            return executor(x, timestep, context, transformer_options, minimax_payload=payload, **kwargs)
+
+        m.add_wrapper_with_key(
+            comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL,
+            "MiniMaxH3FastPatch_ic_step_opt",
+            _h3_ic_step_drop,
+        )
+
         return io.NodeOutput(m)
+
+
+class MiniMaxH3ICUpscaleCondition(io.ComfyNode):
+    """Prepare OpenRegenerate-IC conditioning & audio-locked latent for native Pass-3 sampling."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3ICUpscaleCondition",
+            display_name="MiniMax H3 OpenRegenerate-IC Prep",
+            category=CATEGORY,
+            description=(
+                "Attaches the clean pre-upscale (de-smeared) video latent into minimax_refs for Open-H3-Regenerate-2K-IC "
+                "without a VAE/Qwen roundtrip, locks Pass-1 stereo audio at sigma 0, and optionally re-anchors crisp "
+                "full-resolution I2V/FL2V keyframes at the target resolution. Pairs directly with native "
+                "MiniMaxH3LatentUpscaleWithModel, LoraLoaderBypassModelOnly, ManualSigmas, and SamplerCustomAdvanced."
+            ),
+            inputs=[
+                io.Conditioning.Input("conditioning"),
+                io.Latent.Input("ref_latent", tooltip="Clean low-res (Pass-2 de-smeared) AV/video latent to inject as the In-Context reference."),
+                io.Latent.Input("upscaled_latent", tooltip="Spatially upscaled target AV latent from native MiniMaxH3LatentUpscaleWithModel."),
+                io.Combo.Input(
+                    "ref_mode",
+                    options=["append", "replace"],
+                    default="append",
+                    tooltip="'append' keeps existing Ref2V <Picture> refs alongside the IC video ref; 'replace' uses only the IC draft video ref.",
+                ),
+                io.Combo.Input(
+                    "ref_downscale",
+                    options=["1x (best)", "2x (faster 2K)"],
+                    default="1x (best)",
+                    tooltip="Keep '1x (best)' for 384p/480p drafts (downscaling 384p latents blurs text & identity). Use '2x' only if upscaling a 768p+ draft to 2K.",
+                ),
+                io.Combo.Input(
+                    "ic_ref_schedule",
+                    options=["fast_final_step (drop ref <=0.50)", "full_all_steps (max adherence)"],
+                    default="fast_final_step (drop ref <=0.50)",
+                    tooltip="'fast_final_step' keeps the IC video ref on Step 1 (locking identity/text) and drops only the ref tokens on the final low-sigma polish step (~39% faster final step, zero color shift); 'full_all_steps' keeps the IC ref on every step.",
+                ),
+                io.Boolean.Input(
+                    "lock_audio",
+                    default=True,
+                    tooltip="Sets audio noise_mask=0 and video noise_mask=1 so Pass-3 IC sampling preserves Pass-1 stereo audio verbatim.",
+                ),
+                io.Float.Input(
+                    "latent_sharpen",
+                    default=0.0,
+                    min=0.0,
+                    max=0.4,
+                    step=0.02,
+                    optional=True,
+                    tooltip="Optional norm-preserving latent unsharp before IC sampling. Keep 0.0 (default) to avoid over-baked skin/halos under OpenRegenerate-IC.",
+                ),
+                io.Vae.Input("vae", optional=True, tooltip="Optional Video VAE for true full-resolution I2V/FL2V keyframe re-anchoring at target resolution."),
+                io.Image.Input("first_frame", optional=True, tooltip="Optional full-res I2V/FL2V first frame (or Ref2V <Picture 1>) to re-anchor at target resolution."),
+                io.Image.Input("last_frame", optional=True, tooltip="Optional full-res FL2V last frame (or Ref2V <Picture 2>) to re-anchor at target resolution."),
+                io.Image.Input("ref_image_3", optional=True, tooltip="Optional full-res Ref2V <Picture 3> to re-anchor at target resolution."),
+            ],
+            outputs=[
+                io.Latent.Output(display_name="upscaled_latent"),
+                io.Conditioning.Output(display_name="ic_conditioning"),
+                io.String.Output(display_name="report"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        conditioning,
+        ref_latent,
+        upscaled_latent,
+        ref_mode="append",
+        ref_downscale="1x (best)",
+        ic_ref_schedule="fast_final_step (drop ref <=0.50)",
+        lock_audio=True,
+        latent_sharpen=0.0,
+        vae=None,
+        first_frame=None,
+        last_frame=None,
+        ref_image_3=None,
+    ):
+        ref_vid = _video(ref_latent).clone()
+        up_vid = _video(upscaled_latent)
+        up_aud = _audio(upscaled_latent)
+        if int(ref_vid.shape[2]) != int(up_vid.shape[2]):
+            raise ValueError(
+                f"MiniMaxH3ICUpscaleCondition: ref_latent temporal length ({ref_vid.shape[2]}) "
+                f"must match upscaled_latent ({up_vid.shape[2]})."
+            )
+
+        if ref_downscale.startswith("2x") and ref_vid.shape[3] >= 16 and ref_vid.shape[4] >= 16:
+            nh = max(4, (int(ref_vid.shape[3]) // 4) * 2)
+            nw = max(4, (int(ref_vid.shape[4]) // 4) * 2)
+            ref_vid = F.interpolate(
+                ref_vid.float(), size=(int(ref_vid.shape[2]), nh, nw), mode="trilinear", align_corners=False
+            ).to(ref_vid.dtype)
+
+        out_vid = up_vid
+        if float(latent_sharpen or 0.0) > 1e-6:
+            out_vid = _latent_norm_preserving_unsharp(out_vid, strength=float(latent_sharpen))
+
+        out_lat = dict(upscaled_latent)
+        if up_aud is not None:
+            out_lat["samples"] = NestedTensor((out_vid, up_aud))
+        else:
+            out_lat["samples"] = out_vid
+
+        if lock_audio and up_aud is not None:
+            v_mask = torch.ones((out_vid.shape[0], 1, out_vid.shape[2], out_vid.shape[3], out_vid.shape[4]), dtype=torch.float32)
+            a_mask = torch.zeros((up_aud.shape[0], 1, up_aud.shape[2], up_aud.shape[3]), dtype=torch.float32)
+            out_lat["noise_mask"] = NestedTensor((v_mask, a_mask))
+        else:
+            out_lat.pop("noise_mask", None)
+
+        tgt_h, tgt_w = int(out_vid.shape[3]), int(out_vid.shape[4])
+        tgt_px_h, tgt_px_w = tgt_h * 16, tgt_w * 16
+        hi_res_kfs = {}
+        hi_res_img_refs = {}
+        has_kfs = any(bool(m.get("minimax_keyframes")) for _, m in conditioning)
+        first_img_refs = []
+        for _, m in conditioning:
+            if m.get("minimax_refs"):
+                first_img_refs = [
+                    b for b in m["minimax_refs"] if isinstance(b, dict) and b.get("kind") == "image"
+                ]
+                if first_img_refs:
+                    break
+        has_img_refs = bool(first_img_refs) and ref_mode != "replace"
+        ref_imgs_provided = [img for img in (first_frame, last_frame, ref_image_3) if img is not None]
+        if vae is not None and (
+            (has_kfs and (first_frame is not None or last_frame is not None))
+            or (not has_kfs and has_img_refs and ref_imgs_provided)
+        ):
+            import comfy.utils as _comfy_utils
+            vae_used = False
+            if has_kfs:
+                if first_frame is not None:
+                    img_f = _comfy_utils.common_upscale(
+                        first_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "disabled"
+                    ).movedim(1, -1)
+                    hi_res_kfs["first"] = vae.encode(img_f).cpu()
+                    vae_used = True
+                if last_frame is not None:
+                    img_l = _comfy_utils.common_upscale(
+                        last_frame[:1].movedim(-1, 1), tgt_px_w, tgt_px_h, "lanczos", "center"
+                    ).movedim(1, -1)
+                    hi_res_kfs["last"] = vae.encode(img_l).cpu()
+                    vae_used = True
+            elif has_img_refs and ref_imgs_provided:
+                tgt_area = min(float(tgt_px_w * tgt_px_h), 1344.0 * 768.0)
+                for r_idx, (img, orig_blk) in enumerate(zip(ref_imgs_provided, first_img_refs)):
+                    ih, iw = int(img.shape[1]), int(img.shape[2])
+                    scale = min(1.0, math.sqrt(tgt_area / max(1, iw * ih)))
+                    tw = max(32, round(iw * scale / 32) * 32)
+                    th = max(32, round(ih * scale / 32) * 32)
+                    orig_cells = int(orig_blk.get("latent_h", 0)) * int(orig_blk.get("latent_w", 0))
+                    if (th // 16) * (tw // 16) <= orig_cells:
+                        continue
+                    img_r = _comfy_utils.common_upscale(
+                        img[:1].movedim(-1, 1), tw, th, "lanczos", "disabled"
+                    ).movedim(1, -1)
+                    hi_res_img_refs[r_idx] = (vae.encode(img_r).cpu(), th // 16, tw // 16)
+                    vae_used = True
+            if vae_used and hasattr(vae, "patcher"):
+                model_management.unload_model_and_clones(vae.patcher)
+                model_management.soft_empty_cache()
+
+        ic_drop_sigma = 0.50 if str(ic_ref_schedule).startswith("fast_final_step") else 0.0
+        ref_block = {
+            "kind": "video",
+            "latent_t": int(ref_vid.shape[2]),
+            "latent_h": int(ref_vid.shape[3]),
+            "latent_w": int(ref_vid.shape[4]),
+            "ref_audio_t": 0,
+            "latent": ref_vid,
+            "audio_latent": None,
+            "ic_drop_sigma": ic_drop_sigma,
+        }
+
+        ic_cond = []
+        dropped_lowres_kfs = 0
+        for emb, meta in conditioning:
+            opt = meta.copy()
+            if ref_mode == "replace":
+                opt["minimax_refs"] = [ref_block]
+            else:
+                existing = []
+                img_ref_idx = 0
+                for r in (opt.get("minimax_refs") or []):
+                    if isinstance(r, dict) and r.get("kind") == "image":
+                        if img_ref_idx in hi_res_img_refs:
+                            r_lat, r_lh, r_lw = hi_res_img_refs[img_ref_idx]
+                            existing.append({**r, "latent": r_lat, "latent_h": r_lh, "latent_w": r_lw})
+                        else:
+                            existing.append(dict(r))
+                        img_ref_idx += 1
+                    else:
+                        existing.append(dict(r) if isinstance(r, dict) else r)
+                existing.append(ref_block)
+                opt["minimax_refs"] = existing
+
+            kfs = opt.get("minimax_keyframes")
+            if kfs:
+                max_f_idx = max((int(k.get("resolved_frame_index", 0)) for k in kfs), default=0)
+                kept_kfs = []
+                for kf in kfs:
+                    ukf = dict(kf)
+                    klat = ukf.get("latent")
+                    fidx = int(ukf.get("resolved_frame_index", 0))
+                    if klat is not None and tuple(klat.shape[3:]) != (tgt_h, tgt_w):
+                        if fidx == 0 and "first" in hi_res_kfs:
+                            ukf["latent"] = hi_res_kfs["first"]
+                        elif fidx > 0 and fidx >= max_f_idx and "last" in hi_res_kfs:
+                            ukf["latent"] = hi_res_kfs["last"]
+                        else:
+                            dropped_lowres_kfs += 1
+                            continue
+                    kept_kfs.append(ukf)
+                if kept_kfs:
+                    opt["minimax_keyframes"] = kept_kfs
+                else:
+                    opt.pop("minimax_keyframes", None)
+            ic_cond.append([emb, opt])
+
+        vid_tok = int(out_vid.shape[2]) * (tgt_h // 2) * (tgt_w // 2)
+        ref_tok = int(ref_vid.shape[2]) * (int(ref_vid.shape[3]) // 2) * (int(ref_vid.shape[4]) // 2)
+        report_lines = [
+            f"OpenRegenerate-IC Prep: target {tgt_px_w}x{tgt_px_h} ({out_vid.shape[2]}t, {vid_tok:,} tok) "
+            f"+ IC ref {ref_vid.shape[4]*16}x{ref_vid.shape[3]*16} ({ref_tok:,} tok, mode={ref_mode}).",
+            f"Audio lock: {'ON (noise_mask=0)' if (lock_audio and up_aud is not None) else 'OFF'}.",
+        ]
+        if hi_res_kfs:
+            report_lines.append(f"Full-res keyframe re-anchor ({tgt_px_w}x{tgt_px_h}): {', '.join(hi_res_kfs.keys())}.")
+        if hi_res_img_refs:
+            report_lines.append(f"Full-res Ref2V re-encode: {len(hi_res_img_refs)} image ref(s) upgraded to HD.")
+        if dropped_lowres_kfs:
+            report_lines.append(f"Dropped {dropped_lowres_kfs} mismatched low-res keyframe(s) (wire vae + first/last_frame to re-anchor at HD).")
+        report = "\n".join(report_lines)
+        logging.info("[MiniMaxH3ICUpscaleCondition] %s", report_lines[0])
+        return io.NodeOutput(out_lat, ic_cond, report)
+
+
+class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
+    """Stack up to 4 Bypass LoRAs (chainable) with per-LoRA pass selection, fast in-place addmm_, and zero overwrite."""
+
+    PASS_SCOPES = [
+        "all_passes (Pass 1 + 2 + 3)",
+        "pass1_only",
+        "pass1_and_pass2",
+        "pass2_only",
+        "pass3_only",
+        "pass2_and_pass3",
+    ]
+
+    _SCOPE_TO_GATE = {
+        "all_passes (Pass 1 + 2 + 3)": None,
+        "pass1_only": "p1",
+        "pass1_and_pass2": "p12",
+        "pass2_only": "p2",
+        "pass3_only": "p3",
+        "pass2_and_pass3": "p23",
+    }
+
+    @classmethod
+    def define_schema(cls):
+        loras = ["none"] + folder_paths.get_filename_list("loras")
+        return io.Schema(
+            node_id="MiniMaxH3MultiBypassLoRA",
+            display_name="MiniMax H3 Multi-Bypass LoRA Stack",
+            category=CATEGORY,
+            description=(
+                "Stacks up to 4 Bypass LoRAs cleanly with independent per-LoRA pass selection (All Passes, Pass 1 Only, "
+                "Pass 1+2, Pass 2 Only, Pass 3 Only, or Pass 2+3). Chainable with additional Multi-Bypass LoRA nodes "
+                "or native LoraLoaderBypassModelOnly without overwriting, using chunked in-place addmm_ (0s UNET reload)."
+            ),
+            inputs=[
+                io.Model.Input("model"),
+                io.Combo.Input("lora_1", options=loras, default="none", tooltip="LoRA 1 (e.g. Singularity, Anime, Style, or Character LoRA)."),
+                io.Float.Input("strength_1", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("passes_1", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 1 applies to (e.g. pass1_only for Singularity, all_passes for Anime)."),
+                io.Combo.Input("lora_2", options=loras, default="none", tooltip="LoRA 2 stacked cleanly on top of LoRA 1."),
+                io.Float.Input("strength_2", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("passes_2", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 2 applies to."),
+                io.Combo.Input("lora_3", options=loras, default="none", tooltip="LoRA 3 stacked cleanly."),
+                io.Float.Input("strength_3", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("passes_3", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 3 applies to."),
+                io.Combo.Input("lora_4", options=loras, default="none", tooltip="LoRA 4 stacked cleanly."),
+                io.Float.Input("strength_4", default=1.0, min=-2.0, max=2.0, step=0.05),
+                io.Combo.Input("passes_4", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 4 applies to."),
+                io.Boolean.Input(
+                    "exclude_audio",
+                    default=True,
+                    optional=True,
+                    tooltip="Skip audio_patch_proj / final_layer.audio_out LoRA weights so visual/anime style LoRAs (like Frieren) do not degrade H3 audio. Set False only for audio/voice LoRAs.",
+                ),
+            ],
+            outputs=[
+                io.Model.Output(display_name="MODEL"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        model,
+        lora_1="none",
+        strength_1=1.0,
+        passes_1="all_passes (Pass 1 + 2 + 3)",
+        lora_2="none",
+        strength_2=1.0,
+        passes_2="all_passes (Pass 1 + 2 + 3)",
+        lora_3="none",
+        strength_3=1.0,
+        passes_3="all_passes (Pass 1 + 2 + 3)",
+        lora_4="none",
+        strength_4=1.0,
+        passes_4="all_passes (Pass 1 + 2 + 3)",
+        exclude_audio=True,
+    ):
+        _install_fast_bypass_lora_patch()
+        slots = [
+            (lora_1, strength_1, passes_1),
+            (lora_2, strength_2, passes_2),
+            (lora_3, strength_3, passes_3),
+            (lora_4, strength_4, passes_4),
+        ]
+        active = [
+            (name, float(st), str(scope))
+            for name, st, scope in slots
+            if name and name != "none" and abs(float(st)) > 1e-6
+        ]
+        if not active:
+            return io.NodeOutput(model)
+
+        key_map = comfy.lora.model_lora_keys_unet(model.model, {})
+        specs = []
+        excluded_audio_keys = 0
+        for name, st, scope in active:
+            loaded = comfy.lora.load_lora(_load_cached_lora_sd(name), key_map)
+            if exclude_audio and isinstance(loaded, dict):
+                filtered = {}
+                for mod_key, adapter in loaded.items():
+                    if "audio" in str(mod_key).lower():
+                        excluded_audio_keys += 1
+                    else:
+                        filtered[mod_key] = adapter
+                loaded = filtered
+            gate_mode = cls._SCOPE_TO_GATE.get(scope, None)
+            specs.append((loaded, st, gate_mode, 0.90))
+        out_model, matched = _append_bypass_lora_stack(model, specs)
+        audio_note = f", excluded {excluded_audio_keys} audio weights" if excluded_audio_keys else ""
+        logging.info(
+            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%d matched weights%s): %s",
+            len(active),
+            len(matched),
+            audio_note,
+            ", ".join(f"{n}@{s:g}[{sc.split(' ')[0]}]" for n, s, sc in active),
+        )
+        return io.NodeOutput(out_model)
+
+
+class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
+    """Load TaoMate-RefVSR-upsampler.safetensors (or standard LBH 3D) as a native LATENT_UPSCALE_MODEL."""
+
+    @classmethod
+    def define_schema(cls):
+        names = folder_paths.get_filename_list(SPATIAL_MODELS) if SPATIAL_MODELS in folder_paths.folder_names_and_paths else []
+        models = [name for name in names if name.lower().endswith(".safetensors")]
+        default_name = next((m for m in models if "taomate" in m.lower()), models[0] if models else "none")
+        return io.Schema(
+            node_id="MiniMaxH3TaoMateUpsamplerLoader",
+            display_name="MiniMax H3 Spatial Upsampler Loader (TaoMate / LBH)",
+            category=CATEGORY,
+            description=(
+                "Loads TaoMate-RefVSR-upsampler.safetensors (with its 512-ch spatial residual block) or a standard "
+                "MiniMax H3 3D latent upscaler as a LATENT_UPSCALE_MODEL compatible with native MiniMaxH3LatentUpscaleWithModel."
+            ),
+            inputs=[
+                io.Combo.Input(
+                    "model_name",
+                    options=models or ["none"],
+                    default=default_name,
+                    tooltip="Spatial upscaler in models/latent_upscale_models/ (e.g. TaoMate-RefVSR-upsampler.safetensors or minimax_h3_latent_upscaler_3d_fp16.safetensors).",
+                ),
+            ],
+            outputs=[
+                io.LatentUpscaleModel.Output(display_name="upscale_model"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, model_name):
+        from .temporal_checkpoint import load_resizer
+
+        path = folder_paths.get_full_path_or_raise(SPATIAL_MODELS, model_name)
+        patcher, _, _ = load_resizer(path)
+        return io.NodeOutput(patcher)
 
 
 class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
+        _install_fast_bypass_lora_patch()
         return [
             MiniMaxH3TemporalUpscaler,
             MiniMaxH3CropMotionWindow,
@@ -2464,6 +3601,9 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3MergeMotionWindow,
             MiniMaxH3TemporalVAEDecode,
             MiniMaxH3FastPatch,
+            MiniMaxH3MultiBypassLoRA,
+            MiniMaxH3ICUpscaleCondition,
+            MiniMaxH3TaoMateUpsamplerLoader,
         ]
 
 
