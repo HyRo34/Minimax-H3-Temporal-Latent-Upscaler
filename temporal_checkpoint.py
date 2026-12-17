@@ -299,19 +299,23 @@ class _TaoMateSpatialResidual(nn.Module):
         self.pointwise = operations.Conv3d(width, width, 1)
 
     def forward(self, x):
-        for part in x.split(16, dim=2):
+        hw = max(1, int(x.shape[3]) * int(x.shape[4]))
+        chunk_t = max(2, min(16, 65536 // hw))
+        for part in x.split(chunk_t, dim=2):
             part.add_(self.pointwise(F.silu(self.depthwise(part.contiguous()))))
         return x
 
 
 def _taomate_conv3d(layer, x):
-    """Run 3D convolution with 24-frame temporal halo tiling on large clips to bound VRAM."""
+    """Run 3D convolution with area-aware temporal halo tiling to bound VRAM up to 4x spatial."""
     frames = x.shape[2]
-    if frames < 48:
+    hw = max(1, int(x.shape[3]) * int(x.shape[4]))
+    tile_t = max(4, min(24, 98304 // hw))
+    if frames <= max(tile_t, 24) and frames * hw <= 196608:
         return layer(x)
     out = None
-    for start in range(0, frames, 24):
-        stop = min(start + 24, frames)
+    for start in range(0, frames, tile_t):
+        stop = min(start + tile_t, frames)
         first = max(0, start - 1)
         tile = layer(x[:, :, first:stop + 1].contiguous())
         if out is None:
