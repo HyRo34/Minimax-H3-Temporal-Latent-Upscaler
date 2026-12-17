@@ -2,7 +2,7 @@
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
   "last_node_id": 54,
-  "last_link_id": 86,
+  "last_link_id": 87,
   "nodes": [
     {
       "id": 1,
@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -136,12 +136,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "02 — Unified Production Guide",
+      "title": "02 \u2014 Unified Production Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 02 — MiniMax H3 Unified Production (3-Pass HD + OOM Guard)\n\nClean, fast daily-driver workflow for **T2V, I2V, FL2V, and Ref2V** with automatic 8 GB VRAM OOM protection.\n\n### 3-Pass Technique\n1. **Pass 1 (`672×384`)**: `beta 12` + `res_multistep` + `balanced` spatial-patch cache (`9/12` steps, `~60s` 3s).\n2. **Pass 2 (`384p` Adaptive `4x` De-Smear)**: Expands only fast-motion bursts (`1x/2x/3x/4x`), crops the burst, runs 2-step `DMAD Re-Noise`, and merges back (auto-skips on calm clips).\n3. **Pass 3 (`1344×768` HD Polish)**: Decoupled `LBH 3D` `2.0x` + automatic true-`768p` I2V/FL2V keyframe re-anchor (`+3.9 dB` in 1 step!) + `distilled_1step_polish` (`[0.65, 0.0]`, `~36–45s`).\n\n### Quick Switches\n- **T2V / I2V / FL2V vs Ref2V**: Flip **Mode Switch** (`OFF` = FL2VA, `ON` = Ref2VA) and enable Image 1–3 in **Fast Groups Bypasser**.\n- **Fast Draft**: Set Pass 3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps) or Pass 1 to `dmad_6step`.\n- **Max Ultra Detail**: Switch Pass 3 schedule to `distilled_2step_polish` (`latent_sharpen = 0.14`) or open **`03_MiniMax_H3_Ultra_Quality.json`**.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) — `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
+        "# 02 \u2014 MiniMax H3 Unified Production (3-Pass HD + OOM Guard)\n\nClean, fast daily-driver workflow for **T2V, I2V, FL2V, and Ref2V** with automatic 8 GB VRAM OOM protection.\n\n### 3-Pass Technique\n1. **Pass 1 (`672\u00d7384`)**: `beta 12` + `res_multistep` + `balanced` spatial-patch cache (`9/12` steps, `~60s` 3s).\n2. **Pass 2 (`384p` Adaptive `4x` De-Smear)**: Expands only fast-motion bursts (`1x/2x/3x/4x`), crops the burst, runs 2-step `DMAD Re-Noise`, and merges back (auto-skips on calm clips).\n3. **Pass 3 (`1344\u00d7768` HD Polish)**: Decoupled `LBH 3D` `2.0x` + automatic true-`768p` I2V/FL2V keyframe re-anchor (`+3.9 dB` in 1 step!) + `distilled_1step_polish` (`[0.65, 0.0]`, `~36\u201345s`).\n\n### Quick Switches\n- **T2V / I2V / FL2V vs Ref2V**: Flip **Mode Switch** (`OFF` = FL2VA, `ON` = Ref2VA) and enable Image 1\u20133 in **Fast Groups Bypasser**.\n- **Fast Draft**: Set Pass 3 `spatial_scale = 1.0` (skips Pass 3 in `0` steps) or Pass 1 to `dmad_6step`.\n- **Max Ultra Detail**: Switch Pass 3 schedule to `distilled_2step_polish` (`latent_sharpen = 0.14`) or open **`03_MiniMax_H3_Ultra_Quality.json`**.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) \u2014 `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -562,7 +562,8 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            17
+            17,
+            87
           ]
         },
         {
@@ -1511,8 +1512,8 @@
       },
       "widgets_values": [
         "auto_spark",
-        10.0,
-        8192,
+        20.0,
+        16384,
         "exact_kv_and_rows",
         "none",
         1.0,
@@ -2035,7 +2036,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
+      "title": "Pass 2 \u2014 Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2917,6 +2918,12 @@
           "widget": {
             "name": "hold_map_override"
           }
+        },
+        {
+          "name": "ref_image_3",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 87
         }
       ],
       "outputs": [
@@ -2971,10 +2978,10 @@
         "auto",
         "",
         "auto",
-        0.12,
+        0.08,
         ""
       ],
-      "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
+      "title": "Pass 3 \u2014 2x Spatial Upscaler (+ True HD Keyframes)",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -3052,7 +3059,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (distilled_1step_polish — fast)",
+      "title": "Pass 3 Schedule (distilled_1step_polish \u2014 fast)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -3237,7 +3244,7 @@
       "title": "8 GB OOM Protection & Tips",
       "properties": {},
       "widgets_values": [
-        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344×768`) with zero window seams.\n- **5s–10s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3–4.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3×3` patch motion guard to prevent limb ghosting."
+        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344\u00d7768`) with zero window seams.\n- **5s\u201310s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3\u20134.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3\u00d73` patch motion guard to prevent limb ghosting."
       ]
     },
     {
@@ -3371,7 +3378,7 @@
           ]
         }
       ],
-      "title": "Multi-Bypass LoRA Stack (4 Slots · Per-Pass)",
+      "title": "Multi-Bypass LoRA Stack (4 Slots \u00b7 Per-Pass)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -3387,7 +3394,8 @@
         "all_passes (Pass 1 + 2 + 3)",
         "none",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)"
+        "all_passes (Pass 1 + 2 + 3)",
+        true
       ]
     }
   ],
@@ -4023,6 +4031,14 @@
       54,
       0,
       "MODEL"
+    ],
+    [
+      87,
+      11,
+      0,
+      48,
+      14,
+      "IMAGE"
     ]
   ],
   "groups": [
@@ -4158,7 +4174,7 @@
     },
     {
       "id": 17,
-      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
+      "title": "3B. Bypass LoRAs (Optional \u2014 Multi-LoRA Stack)",
       "bounding": [
         2195,
         1026,
@@ -4171,7 +4187,7 @@
     },
     {
       "id": 11,
-      "title": "4. Pass 1 — Base Generation (384p)",
+      "title": "4. Pass 1 \u2014 Base Generation (384p)",
       "bounding": [
         2805,
         0,
@@ -4184,7 +4200,7 @@
     },
     {
       "id": 12,
-      "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
+      "title": "5. Pass 2 \u2014 384p Adaptive 4x De-Smear",
       "bounding": [
         3395,
         0,
@@ -4197,7 +4213,7 @@
     },
     {
       "id": 13,
-      "title": "6. Pass 3 — 768p 2x Spatial + 1-Step HD Polish",
+      "title": "6. Pass 3 \u2014 768p 2x Spatial + 1-Step HD Polish",
       "bounding": [
         4435,
         0,

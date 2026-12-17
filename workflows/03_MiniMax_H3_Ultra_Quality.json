@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-unified-production-v1",
   "revision": 0,
-  "last_node_id": 54,
-  "last_link_id": 86,
+  "last_node_id": 55,
+  "last_link_id": 88,
   "nodes": [
     {
       "id": 1,
@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -136,12 +136,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "03 — Full Ultra Quality Guide",
+      "title": "03 \u2014 Full Ultra Quality Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 03 — MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) — beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344×768` (or `1920×1088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344×768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920×1088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.0`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) — `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
+        "# 03 \u2014 MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) \u2014 beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344\u00d7768` (or `1920\u00d71088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344\u00d7768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920\u00d71088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.0`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) \u2014 `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -562,7 +562,8 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            17
+            17,
+            88
           ]
         },
         {
@@ -1376,7 +1377,7 @@
       "type": "MiniMaxH3FastPatch",
       "pos": [
         2230,
-        486
+        641
       ],
       "size": [
         430,
@@ -1389,7 +1390,7 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 32
+          "link": 87
         },
         {
           "name": "attention_mode",
@@ -1511,8 +1512,8 @@
       },
       "widgets_values": [
         "auto_spark",
-        10.0,
-        8192,
+        20.0,
+        16384,
         "exact_kv_and_rows",
         "none",
         1.0,
@@ -2035,7 +2036,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
+      "title": "Pass 2 \u2014 Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2917,6 +2918,12 @@
           "widget": {
             "name": "hold_map_override"
           }
+        },
+        {
+          "name": "ref_image_3",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 88
         }
       ],
       "outputs": [
@@ -2968,13 +2975,13 @@
         "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
         "off (spatial only)",
         2.0,
-        "auto",
+        "TaoMate-RefVSR-upsampler.safetensors",
         "",
         "auto",
-        0.08,
+        0.0,
         ""
       ],
-      "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
+      "title": "Pass 3 \u2014 2x Spatial Upscaler (+ True HD Keyframes)",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -3057,7 +3064,7 @@
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "distilled_2step_polish",
+        "taomate_2step",
         12,
         0.42,
         true
@@ -3237,7 +3244,7 @@
       "title": "8 GB OOM Protection & Tips",
       "properties": {},
       "widgets_values": [
-        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344×768`) with zero window seams.\n- **5s–10s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3–4.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3×3` patch motion guard to prevent limb ghosting."
+        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344\u00d7768`) with zero window seams.\n- **5s\u201310s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3\u20134.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3\u00d73` patch motion guard to prevent limb ghosting."
       ]
     },
     {
@@ -3245,7 +3252,7 @@
       "type": "MiniMaxH3MultiBypassLoRA",
       "pos": [
         2230,
-        1101
+        1256
       ],
       "size": [
         430,
@@ -3371,7 +3378,7 @@
           ]
         }
       ],
-      "title": "Multi-Bypass LoRA Stack (4 Slots · Per-Pass)",
+      "title": "Multi-Bypass LoRA Stack (4 Slots \u00b7 Per-Pass)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -3387,8 +3394,69 @@
         "all_passes (Pass 1 + 2 + 3)",
         "none",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)"
+        "all_passes (Pass 1 + 2 + 3)",
+        true
       ]
+    },
+    {
+      "id": 55,
+      "type": "MiniMaxH3SigmaShift",
+      "pos": [
+        2230,
+        486
+      ],
+      "size": [
+        430,
+        110
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 32
+        },
+        {
+          "localized_name": "shift_video",
+          "name": "shift_video",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shift_video"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "shift_audio",
+          "name": "shift_audio",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shift_audio"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            87
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "ModelSamplingMiniMaxH3 (DMAD Audio Shift 2.0)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SigmaShift"
+      },
+      "widgets_values": [
+        12.0,
+        2.0
+      ],
+      "color": "#233",
+      "bgcolor": "#355"
     }
   ],
   "links": [
@@ -3644,7 +3712,7 @@
       32,
       20,
       0,
-      23,
+      55,
       0,
       "MODEL"
     ],
@@ -4023,6 +4091,22 @@
       54,
       0,
       "MODEL"
+    ],
+    [
+      87,
+      55,
+      0,
+      23,
+      0,
+      "MODEL"
+    ],
+    [
+      88,
+      11,
+      0,
+      48,
+      14,
+      "IMAGE"
     ]
   ],
   "groups": [
@@ -4150,7 +4234,7 @@
         2195,
         0,
         500,
-        951
+        1106
       ],
       "color": "#8a5a3b",
       "font_size": 22,
@@ -4158,10 +4242,10 @@
     },
     {
       "id": 17,
-      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
+      "title": "3B. Bypass LoRAs (Optional \u2014 Multi-LoRA Stack)",
       "bounding": [
         2195,
-        1026,
+        1181,
         500,
         570
       ],
@@ -4171,7 +4255,7 @@
     },
     {
       "id": 11,
-      "title": "4. Pass 1 — Base Generation (384p)",
+      "title": "4. Pass 1 \u2014 Base Generation (384p)",
       "bounding": [
         2805,
         0,
@@ -4184,7 +4268,7 @@
     },
     {
       "id": 12,
-      "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
+      "title": "5. Pass 2 \u2014 384p Adaptive 4x De-Smear",
       "bounding": [
         3395,
         0,
@@ -4197,7 +4281,7 @@
     },
     {
       "id": 13,
-      "title": "6. Pass 3 — 768p/1080p 2-Step Ultra HD Polish",
+      "title": "6. Pass 3 \u2014 768p/1080p 2-Step Ultra HD Polish",
       "bounding": [
         4435,
         0,
