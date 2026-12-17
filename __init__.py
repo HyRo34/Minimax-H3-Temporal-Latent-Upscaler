@@ -1182,6 +1182,7 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_1step_desmear",
                         "distilled_2step_polish",
                         "distilled_1step_polish",
+                        "taomate_2step",
                         "openregen_ic_2step",
                         "openregen_ic_up3",
                         "beta",
@@ -1271,6 +1272,10 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
         if scheduler == "distilled_2step_polish":
             tail = torch.tensor([0.65, 0.32, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] distilled_2step_polish -> 2 steps, tail=[0.65, 0.32, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "taomate_2step":
+            tail = torch.tensor([0.50, 0.3243, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] taomate_2step -> 2 steps, tail=[0.5, 0.3243, 0.0]")
             return io.NodeOutput(tail)
         if scheduler == "openregen_ic_2step":
             tail = torch.tensor([0.72, 0.36, 0.0], dtype=torch.float32)
@@ -3400,6 +3405,44 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         return io.NodeOutput(out_model)
 
 
+class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
+    """Load TaoMate-RefVSR-upsampler.safetensors (or standard LBH 3D) as a native LATENT_UPSCALE_MODEL."""
+
+    @classmethod
+    def define_schema(cls):
+        names = folder_paths.get_filename_list(SPATIAL_MODELS) if SPATIAL_MODELS in folder_paths.folder_names_and_paths else []
+        models = [name for name in names if name.lower().endswith(".safetensors")]
+        default_name = next((m for m in models if "taomate" in m.lower()), models[0] if models else "none")
+        return io.Schema(
+            node_id="MiniMaxH3TaoMateUpsamplerLoader",
+            display_name="MiniMax H3 Spatial Upsampler Loader (TaoMate / LBH)",
+            category=CATEGORY,
+            description=(
+                "Loads TaoMate-RefVSR-upsampler.safetensors (with its 512-ch spatial residual block) or a standard "
+                "MiniMax H3 3D latent upscaler as a LATENT_UPSCALE_MODEL compatible with native MiniMaxH3LatentUpscaleWithModel."
+            ),
+            inputs=[
+                io.Combo.Input(
+                    "model_name",
+                    options=models or ["none"],
+                    default=default_name,
+                    tooltip="Spatial upscaler in models/latent_upscale_models/ (e.g. TaoMate-RefVSR-upsampler.safetensors or minimax_h3_latent_upscaler_3d_fp16.safetensors).",
+                ),
+            ],
+            outputs=[
+                io.LatentUpscaleModel.Output(display_name="upscale_model"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, model_name):
+        from .temporal_checkpoint import load_resizer
+
+        path = folder_paths.get_full_path_or_raise(SPATIAL_MODELS, model_name)
+        patcher, _, _ = load_resizer(path)
+        return io.NodeOutput(patcher)
+
+
 class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
         _install_fast_bypass_lora_patch()
@@ -3413,6 +3456,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3FastPatch,
             MiniMaxH3MultiBypassLoRA,
             MiniMaxH3ICUpscaleCondition,
+            MiniMaxH3TaoMateUpsamplerLoader,
         ]
 
 
