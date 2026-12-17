@@ -185,15 +185,17 @@ def _stretch_audio_latent(src_audio, holds, target_len):
 
 
 def _step_motion_scores(diff_map):
-    """Return (sustained, burst) motion scores from a spatial L2 latent-delta map."""
+    """Return (sustained, burst, is_cut) motion scores from a spatial L2 latent-delta map."""
     flat = diff_map.flatten()
+    q25 = float(torch.quantile(flat, 0.25))
     q50 = float(torch.quantile(flat, 0.50))
     q98 = float(torch.quantile(flat, 0.98))
     q995 = float(torch.quantile(flat, 0.995))
+    is_cut = (q25 >= 0.72 and q50 >= 0.85 and q50 >= 0.68 * max(q98, 1e-6))
     floor = min(q50, 0.38)
     sustained = max(0.0, q98 - floor)
     burst = max(sustained, 0.80 * sustained + 0.20 * max(0.0, q995 - floor))
-    return sustained, burst
+    return sustained, burst, is_cut
 
 
 def _auto_block_metrics(video):
@@ -210,20 +212,26 @@ def _auto_block_metrics(video):
     for block_idx in range(block_count - 1):
         base = 5 * block_idx
         diff_4f = (vid[:, :, base + 2:base + 5] - vid[:, :, base + 1:base + 4]).pow(2).mean(dim=1).sqrt()
+        step_means = []
         for step in range(3):
-            sust, burst = _step_motion_scores(diff_4f[:, step])
+            sust, burst, is_cut = _step_motion_scores(diff_4f[:, step])
+            if is_cut:
+                continue
             sustained_lists[block_idx].append(sust)
             burst_lists[block_idx].append(burst)
-        internal_gmeans[block_idx] = float(diff_4f.mean())
+            step_means.append(float(diff_4f[:, step].mean()))
+        internal_gmeans[block_idx] = (sum(step_means) / len(step_means)) if step_means else 0.0
 
     for block_idx in range(1, block_count):
         base = 5 * block_idx
         diff_seam = (vid[:, :, base + 1:base + 2] - vid[:, :, base - 1:base]).pow(2).mean(dim=1).sqrt() * (4.0 / 5.0)
-        seam_sust, seam_burst = _step_motion_scores(diff_seam)
+        seam_sust, seam_burst, seam_is_cut = _step_motion_scores(diff_seam)
+        if seam_is_cut:
+            continue
         seam_mean = float(diff_seam.mean())
         if block_idx < block_count - 1:
-            prev_tail = sustained_lists[block_idx - 1][-1]
-            next_head = sustained_lists[block_idx][0]
+            prev_tail = sustained_lists[block_idx - 1][-1] if sustained_lists[block_idx - 1] else 0.0
+            next_head = sustained_lists[block_idx][0] if sustained_lists[block_idx] else 0.0
             denom = max(prev_tail, next_head) + 0.08
             w_prev = min(1.0, (prev_tail + 0.08) / denom)
             w_next = min(1.0, (next_head + 0.08) / denom)
@@ -244,10 +252,11 @@ def _auto_block_metrics(video):
     if block_count == 1:
         if token_count >= 2:
             diff_tail = (vid[:, :, 1:2] - vid[:, :, 0:1]).pow(2).mean(dim=1).sqrt() * (4.0 / 2.5)
-            tail_sust, tail_burst = _step_motion_scores(diff_tail)
-            sustained_lists[0].append(tail_sust)
-            burst_lists[0].append(tail_burst)
-            internal_gmeans[0] = float(diff_tail.mean())
+            tail_sust, tail_burst, tail_is_cut = _step_motion_scores(diff_tail)
+            if not tail_is_cut:
+                sustained_lists[0].append(tail_sust)
+                burst_lists[0].append(tail_burst)
+                internal_gmeans[0] = float(diff_tail.mean())
         else:
             return world_len, [0.0], [0.0], [0.0]
 
@@ -294,7 +303,7 @@ def _auto_motion_windows(video, abs_thresh=0.72, rel_ratio=0.65):
 
 
 def _auto_adaptive_block_dilations(
-    video, low_thresh=0.72, high_thresh=0.87, rel_ratio=0.65, max_dilation=4, mid_thresh=0.82
+    video, low_thresh=0.72, high_thresh=0.87, rel_ratio=0.65, max_dilation=4, mid_thresh=0.82, max_avg_dilation=2.40
 ):
     """Assign 1x (calm), 2x (moderate), 3x (fast), and optionally 4x (extreme) per 17-frame block."""
     world_len, scores, peak_steps, global_means = _auto_block_metrics(video)
@@ -337,6 +346,46 @@ def _auto_adaptive_block_dilations(
             else:
                 dil = 1
         block_dilations.append(dil)
+
+    if max_avg_dilation is not None and len(block_dilations) >= 4:
+        block_weights = [
+            min(world_len, (idx + 1) * 17) - idx * 17
+            for idx in range(len(block_dilations))
+        ]
+        max_dilated_frames = max(world_len, int(round(world_len * float(max_avg_dilation))))
+        # Protect the top peak 4x bursts so budget trimming trims moderate blocks first
+        ranked_4x = sorted(
+            [idx for idx, d in enumerate(block_dilations) if d >= 4],
+            key=lambda idx: (peak_steps[idx], scores[idx]),
+            reverse=True,
+        )
+        protected = set(ranked_4x[:2])
+        while sum(d * w for d, w in zip(block_dilations, block_weights)) > max_dilated_frames:
+            chosen = None
+            weak_2x = [
+                idx for idx, d in enumerate(block_dilations)
+                if d == 2 and idx not in protected and (mid_gate is None or peak_steps[idx] < mid_gate)
+            ]
+            if weak_2x:
+                chosen = min(weak_2x, key=lambda idx: (peak_steps[idx], scores[idx]))
+            else:
+                high_cands = [idx for idx, d in enumerate(block_dilations) if d >= 3 and idx not in protected]
+                if high_cands:
+                    chosen = min(high_cands, key=lambda idx: (peak_steps[idx], scores[idx]))
+                else:
+                    rem_2x = [idx for idx, d in enumerate(block_dilations) if d == 2 and idx not in protected]
+                    if rem_2x:
+                        chosen = min(rem_2x, key=lambda idx: (peak_steps[idx], scores[idx]))
+                    else:
+                        any_dil = [idx for idx, d in enumerate(block_dilations) if d > 1]
+                        if any_dil:
+                            chosen = min(any_dil, key=lambda idx: (peak_steps[idx], scores[idx]))
+            if chosen is None:
+                break
+            block_dilations[chosen] -= 1
+
+    windows = []
+    for block_idx, dil in enumerate(block_dilations):
         if dil > 1:
             start = block_idx * 17
             end = min(world_len, (block_idx + 1) * 17)
@@ -759,6 +808,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             low_thresh = 0.76 if is_bursts else 0.72
             mid_thresh = (0.85 if is_bursts else 0.82) if max_dil >= 4 else None
             high_thresh = (0.88 if is_bursts else 0.87) if max_dil >= 4 else 0.84
+            max_avg_dil = 1.85 if is_bursts else 2.40
             if extra:
                 parts = [p.strip() for p in extra.split(",") if p.strip()]
                 try:
@@ -776,7 +826,12 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 except ValueError as err:
                     raise ValueError("Threshold overrides must be numbers like '0.45,0.65,0.82'.") from err
             block_dilations, windows, block_scores, gates = _auto_adaptive_block_dilations(
-                video, low_thresh=low_thresh, mid_thresh=mid_thresh, high_thresh=high_thresh, max_dilation=max_dil
+                video,
+                low_thresh=low_thresh,
+                mid_thresh=mid_thresh,
+                high_thresh=high_thresh,
+                max_dilation=max_dil,
+                max_avg_dilation=max_avg_dil,
             )
             dilation = max(block_dilations) if block_dilations else 1
             if max_dil >= 4:
@@ -2846,9 +2901,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
                         active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
                         excess_lora_gb = max(0.0, active_lora_gb - 0.20)
+                        accum_gb = max(0.0, (vid_tok - 120_000) / 180_000.0)
                         extra_res_gb = max(0.0, (model_management.extra_reserved_memory() / (1024 ** 3)) - 2.0)
-                        eff_vram_gb = max(4.0, vram_gb - excess_lora_gb * 1.15 - extra_res_gb)
-                        vram_scale = max(0.45, eff_vram_gb / 8.0)
+                        eff_vram_gb = max(3.2, vram_gb - excess_lora_gb * 2.2 - accum_gb - extra_res_gb)
+                        vram_scale = max(0.35, eff_vram_gb / 8.0)
                         has_active_lora = (
                             use_main
                             or (use_p2 and is_pass2)
@@ -2914,6 +2970,27 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 min_win_raw = math.ceil((t_lat + (n_wins - 1) * ov_t) / n_wins)
                                 win_t = min(max_win_t, max(ov_t + 5, ((min_win_raw - 2 + 4) // 5) * 5 + 2))
                                 ctx_mem_scale[0] = float(win_t) / float(t_lat)
+                                # Evict finished auxiliary models (e.g. 658 MB LatentUpscaler, 576 MB AudioVAE)
+                                # before high-res windowed Pass 3 so comfy_aimdo has maximum VRAM headroom.
+                                try:
+                                    cur_mp = guider.model_patcher
+                                    unloaded_aux = []
+                                    for idx_m in range(len(model_management.current_loaded_models) - 1, -1, -1):
+                                        lm = model_management.current_loaded_models[idx_m]
+                                        if lm.model is cur_mp or lm.model.is_clone(cur_mp):
+                                            continue
+                                        cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
+                                        if cls_name in ("MiniMaxH3LatentUpscaler", "MiniMaxH3AudioVAE", "AutoencoderKL"):
+                                            lm.model_unload()
+                                            model_management.current_loaded_models.pop(idx_m)
+                                            unloaded_aux.append(cls_name)
+                                    if unloaded_aux:
+                                        logging.info(
+                                            "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before Pass-3 windows: %s.",
+                                            ", ".join(unloaded_aux),
+                                        )
+                                except Exception:
+                                    pass
                                 model_management.soft_empty_cache()
                                 ctx_kwargs = dict(
                                     context_schedule=comfy.context_windows.get_matching_context_schedule(
@@ -3251,6 +3328,12 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
                 io.Combo.Input("lora_4", options=loras, default="none", tooltip="LoRA 4 stacked cleanly."),
                 io.Float.Input("strength_4", default=1.0, min=-2.0, max=2.0, step=0.05),
                 io.Combo.Input("passes_4", options=cls.PASS_SCOPES, default="all_passes (Pass 1 + 2 + 3)", tooltip="Which pass(es) LoRA 4 applies to."),
+                io.Boolean.Input(
+                    "exclude_audio",
+                    default=True,
+                    optional=True,
+                    tooltip="Skip audio_patch_proj / final_layer.audio_out LoRA weights so visual/anime style LoRAs (like Frieren) do not degrade H3 audio. Set False only for audio/voice LoRAs.",
+                ),
             ],
             outputs=[
                 io.Model.Output(display_name="MODEL"),
@@ -3273,6 +3356,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         lora_4="none",
         strength_4=1.0,
         passes_4="all_passes (Pass 1 + 2 + 3)",
+        exclude_audio=True,
     ):
         _install_fast_bypass_lora_patch()
         slots = [
@@ -3291,15 +3375,26 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
 
         key_map = comfy.lora.model_lora_keys_unet(model.model, {})
         specs = []
+        excluded_audio_keys = 0
         for name, st, scope in active:
             loaded = comfy.lora.load_lora(_load_cached_lora_sd(name), key_map)
+            if exclude_audio and isinstance(loaded, dict):
+                filtered = {}
+                for mod_key, adapter in loaded.items():
+                    if "audio" in str(mod_key).lower():
+                        excluded_audio_keys += 1
+                    else:
+                        filtered[mod_key] = adapter
+                loaded = filtered
             gate_mode = cls._SCOPE_TO_GATE.get(scope, None)
             specs.append((loaded, st, gate_mode, 0.90))
         out_model, matched = _append_bypass_lora_stack(model, specs)
+        audio_note = f", excluded {excluded_audio_keys} audio weights" if excluded_audio_keys else ""
         logging.info(
-            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%d matched weights): %s",
+            "[MiniMaxH3MultiBypassLoRA] Stacked %d LoRA(s) (%d matched weights%s): %s",
             len(active),
             len(matched),
+            audio_note,
             ", ".join(f"{n}@{s:g}[{sc.split(' ')[0]}]" for n, s, sc in active),
         )
         return io.NodeOutput(out_model)
