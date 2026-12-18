@@ -1238,6 +1238,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "pika_flex_6step",
                         "two_phase_10step",
                         "two_phase_8step",
+                        "kling_parity_12step",
+                        "kling_parity_10step",
+                        "kling_parity_8step",
                         "distilled_2step",
                         "distilled_3step",
                         "distilled_1step_desmear",
@@ -1323,6 +1326,24 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
             # Fast 3 high-sigma layout steps (>0.85) + 5 distilled finish steps (<=0.85).
             tail = torch.tensor([1.0, 0.955, 0.89, 0.82, 0.68, 0.50, 0.30, 0.14, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] two_phase_8step -> 8 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "kling_parity_12step":
+            # Smooth H3-shifted 12-step curve: rich undistilled layout/physics (0.997->0.916) + smooth cosine crossfade (0.862->0.785) + crisp finish.
+            tail = torch.tensor(
+                [1.0, 0.997, 0.990, 0.976, 0.952, 0.916, 0.862, 0.785, 0.672, 0.510, 0.305, 0.120, 0.0],
+                dtype=torch.float32,
+            )
+            logging.info("[MiniMaxH3UpscaleSchedule] kling_parity_12step -> 12 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "kling_parity_10step":
+            # Smooth H3-shifted 10-step curve: dense physics/layout zone (0.995->0.912) + smooth crossfade (0.840) + crisp finish.
+            tail = torch.tensor([1.0, 0.995, 0.982, 0.956, 0.912, 0.840, 0.725, 0.555, 0.310, 0.115, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] kling_parity_10step -> 10 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "kling_parity_8step":
+            # Fast H3-shifted 8-step curve for <=2.5 min 5s 480p Hero: 3 physics/layout steps + smooth crossfade + crisp finish.
+            tail = torch.tensor([1.0, 0.992, 0.970, 0.925, 0.845, 0.700, 0.460, 0.190, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] kling_parity_8step -> 8 steps, tail=%s", [round(float(x), 4) for x in tail])
             return io.NodeOutput(tail)
         if scheduler in ("dmad_4step", "dmad_5step"):
             steps_n = int(scheduler.split("_")[1][0])
@@ -2126,9 +2147,10 @@ class _H3DiffusionCache:
 
     def _window_key(self, transformer_options):
         cw = transformer_options.get("context_window")
+        uuids = tuple(transformer_options.get("uuids", ()))
         if cw is not None and hasattr(cw, "index_list"):
-            return tuple(cw.index_list)
-        return None
+            return (tuple(cw.index_list), uuids)
+        return (None, uuids)
 
     def _get_state(self, key):
         st = self.windows.get(key)
@@ -2171,6 +2193,8 @@ class _H3DiffusionCache:
             cur_in = self._pack_ranges(h, target_ranges)
 
         in_phase = self.detail_protection <= t_base <= self.composition_cutoff
+        if _H3_STEP_GATED_ACTIVE[0] and sigma > 0.78:
+            in_phase = False
         can_skip = False
         if (
             st["prev_in"] is not None
@@ -2333,7 +2357,9 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
 _H3_ACTIVE_PASS_CONTEXT = []
 _H3_LAST_PASS1_AREA = [0]
 _H3_CURRENT_STEP_SIGMA = [1.0]
+_H3_STEP_GATED_ACTIVE = [False]
 _STEP_GATED_MODES = {"p1_gt", "p1_le", "after_p1_layout"}
+_TWO_PHASE_RAMP_HALF_WIDTH = 0.06
 
 
 def _get_active_pass_context():
@@ -2412,6 +2438,8 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
 
 def _h3_track_step_sigma_wrapper(executor, x, timestep, *args, **kwargs):
     prev = _H3_CURRENT_STEP_SIGMA[0]
+    prev_flag = _H3_STEP_GATED_ACTIVE[0]
+    _H3_STEP_GATED_ACTIVE[0] = True
     try:
         if torch.is_tensor(timestep) and timestep.numel() > 0:
             _H3_CURRENT_STEP_SIGMA[0] = float(timestep.flatten()[0].item()) / 1000.0
@@ -2421,6 +2449,7 @@ def _h3_track_step_sigma_wrapper(executor, x, timestep, *args, **kwargs):
         return executor(x, timestep, *args, **kwargs)
     finally:
         _H3_CURRENT_STEP_SIGMA[0] = prev
+        _H3_STEP_GATED_ACTIVE[0] = prev_flag
 
 
 def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
@@ -2447,14 +2476,27 @@ def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
     return True
 
 
-def _step_gate_allows(gate_mode, split_sigma, pass_id, step_sigma):
+def _step_gate_weight(gate_mode, split_sigma, pass_id, step_sigma, ramp_hw=_TWO_PHASE_RAMP_HALF_WIDTH):
+    """Return smooth cosine blend weight in [0.0, 1.0] for Two-Phase Pass-1 sigma-band LoRAs."""
+    if gate_mode not in _STEP_GATED_MODES:
+        return 1.0
+    if gate_mode == "after_p1_layout" and pass_id != 1:
+        return 1.0
+    if pass_id != 1:
+        return 0.0
+    hi = float(split_sigma) + float(ramp_hw)
+    lo = float(split_sigma) - float(ramp_hw)
+    if step_sigma >= hi:
+        ramp_in = 0.0
+    elif step_sigma <= lo:
+        ramp_in = 1.0
+    else:
+        # Smooth cosine transition 0 -> 1 as sigma falls from hi -> lo
+        u = (hi - step_sigma) / max(1e-6, hi - lo)
+        ramp_in = 0.5 * (1.0 - math.cos(math.pi * u))
     if gate_mode == "p1_gt":
-        return pass_id == 1 and step_sigma > split_sigma
-    if gate_mode == "p1_le":
-        return pass_id == 1 and step_sigma <= split_sigma
-    if gate_mode == "after_p1_layout":
-        return (pass_id != 1) or (step_sigma <= split_sigma)
-    return True
+        return 1.0 - ramp_in
+    return ramp_in
 
 
 class _MultiBypassForwardHook:
@@ -2590,12 +2632,16 @@ class _MultiBypassForwardHook:
         n = 0
         for entry in entries:
             kind = entry[0]
+            step_w = 1.0
             if check_step:
                 gm = entry[-2]
-                if gm in _STEP_GATED_MODES and not _step_gate_allows(gm, entry[-1], pass_id, step_sigma):
-                    continue
+                if gm in _STEP_GATED_MODES:
+                    step_w = _step_gate_weight(gm, entry[-1], pass_id, step_sigma)
+                    if step_w <= 1e-4:
+                        continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
+                eff_scale = scale * step_w
                 if up.dtype != x.dtype:
                     up = up.to(dtype=x.dtype)
                     entry[1] = up
@@ -2610,10 +2656,13 @@ class _MultiBypassForwardHook:
                     n = x2.shape[0]
                 for i in range(0, n, 16384):
                     h = F.linear(x2[i:i + 16384], down)
-                    o2[i:i + 16384].addmm_(h, up.t(), alpha=scale)
+                    o2[i:i + 16384].addmm_(h, up.t(), alpha=eff_scale)
             else:
                 adp = entry[1]
-                base_out = adp.g(base_out + adp.h(x, base_out))
+                delta = adp.h(x, base_out)
+                if step_w < 0.9999:
+                    delta = delta * step_w
+                base_out = adp.g(base_out + delta)
                 x2 = None
                 o2 = None
         return base_out
@@ -3716,10 +3765,29 @@ def _parse_block_indices(spec, max_blocks=50):
     return sorted(out)
 
 
-def _apply_video_apg_guidance(cond_v, uncond_v, scale, eta=0.35, norm_threshold=2.5, rescaling_scale=0.5):
-    """Video-only APG-projected guidance on [B, C, T, H, W] with norm clipping & optional std rescaling."""
-    diff = (cond_v - uncond_v).float()
+def _apply_video_apg_guidance(
+    cond_v,
+    uncond_v,
+    scale,
+    eta=0.35,
+    norm_threshold=2.5,
+    rescaling_scale=0.5,
+    x_v=None,
+    cfg_zero_star=False,
+):
+    """Video-only CFG-Zero* + APG-projected guidance on [B, C, T, H, W] with norm clipping & std rescaling."""
     base = cond_v.float()
+    if cfg_zero_star and x_v is not None:
+        xf = x_v.float()
+        v_cond = xf - base
+        v_uncond = xf - uncond_v.float()
+        vc_flat = v_cond.reshape(v_cond.shape[0], -1)
+        vu_flat = v_uncond.reshape(v_uncond.shape[0], -1)
+        st_star = (vc_flat * vu_flat).sum(dim=1, keepdim=True) / (vu_flat.square().sum(dim=1, keepdim=True) + 1e-8)
+        st_star = st_star.clamp(0.0, 2.0).reshape([v_cond.shape[0]] + [1] * (v_cond.ndim - 1))
+        diff = st_star * v_uncond - v_cond
+    else:
+        diff = (cond_v - uncond_v).float()
     if norm_threshold > 0.0:
         diff_norm = diff.norm(p=2, dim=(-1, -2, -3), keepdim=True).clamp_min(1e-6)
         clip = torch.minimum(torch.ones_like(diff_norm), norm_threshold / diff_norm)
@@ -3820,7 +3888,13 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 io.Conditioning.Input(
                     "negative",
                     optional=True,
-                    tooltip="Negative conditioning used when mode='early_apg_cfg' (e.g. empty prompt encoded with MiniMaxH3ImageToVideo/CLIPTextEncode).",
+                    tooltip="Optional negative conditioning for mode='early_apg_cfg'. Leave disconnected to auto-synthesize zero-text guidance (preserves exact I2V/FL2V/Ref2V keyframes & refs with zero extra CLIP cost).",
+                ),
+                io.Boolean.Input(
+                    "cfg_zero_star",
+                    default=True,
+                    optional=True,
+                    tooltip="Use optimal flow-matching CFG-Zero* projection (s* = <v_cond, v_uncond>/||v_uncond||^2) during early_apg_cfg so high CFG (3.5-5.0) boosts physics & continuity without color drift.",
                 ),
             ],
             outputs=[
@@ -3841,11 +3915,9 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
         norm_threshold=2.5,
         rescaling_scale=0.5,
         negative=None,
+        cfg_zero_star=True,
     ):
         if mode == "off" or float(guidance_scale) <= 1e-6:
-            return io.NodeOutput(model)
-        if mode == "early_apg_cfg" and negative is None:
-            logging.warning("[MiniMaxH3LayoutGuidance] mode='early_apg_cfg' requires 'negative' conditioning; bypassing.")
             return io.NodeOutput(model)
 
         blocks = _parse_block_indices(skip_blocks, max_blocks=50)
@@ -3858,12 +3930,28 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
         eta = float(apg_eta)
         nthr = float(norm_threshold)
         rscale = float(rescaling_scale)
+        use_czs = bool(cfg_zero_star) and (mode == "early_apg_cfg")
         neg_converted = comfy.sampler_helpers.convert_cond(negative) if negative is not None else None
         neg_encoded_cache = {}
         active_guard = [False]
 
         def _skip_block(args, extra_args):
             return {"img": args["img"]}
+
+        def _zero_text_cond(cond_list):
+            out = []
+            for c in cond_list:
+                nc = c.copy()
+                if "model_conds" in c and isinstance(c["model_conds"], dict):
+                    mc = c["model_conds"].copy()
+                    if "c_crossattn" in mc:
+                        cc = mc["c_crossattn"]
+                        mc["c_crossattn"] = comfy.conds.CONDRegular(torch.zeros_like(cc.cond))
+                    nc["model_conds"] = mc
+                if "cross_attn" in nc and torch.is_tensor(nc["cross_attn"]):
+                    nc["cross_attn"] = torch.zeros_like(nc["cross_attn"])
+                out.append(nc)
+            return out
 
         def _post_cfg(args):
             if active_guard[0]:
@@ -3874,6 +3962,16 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
             sigma_t = args["sigma"]
             sig_val = float(sigma_t.flatten()[0].item()) if torch.is_tensor(sigma_t) else float(sigma_t)
             if sig_val > s_hi or sig_val < s_lo:
+                return args["denoised"]
+            # Smoothly taper guidance scale across the bottom 25% of [s_lo, s_hi] so res_multistep never sees a shock.
+            span = max(1e-4, s_hi - s_lo)
+            taper_edge = s_lo + 0.25 * span
+            if sig_val < taper_edge:
+                u_t = (sig_val - s_lo) / max(1e-4, taper_edge - s_lo)
+                eff_scale = g_scale * (0.5 * (1.0 - math.cos(math.pi * u_t)))
+            else:
+                eff_scale = g_scale
+            if eff_scale <= 1e-4:
                 return args["denoised"]
 
             cond_denoised = args["cond_denoised"]
@@ -3892,13 +3990,21 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 target_cond = args["cond"]
             else:
                 lat_shapes = getattr(m_obj, "latent_shapes", None)
-                ckey = (id(m_obj), tuple(x_in.shape), tuple(tuple(s) for s in lat_shapes) if lat_shapes else None)
-                if ckey not in neg_encoded_cache:
-                    neg_encoded_cache.clear()
-                    neg_encoded_cache[ckey] = comfy.samplers.process_conds(
-                        m_obj, x_in, {"negative": neg_converted}, x_in.device, seed=0, latent_shapes=lat_shapes
-                    )["negative"]
-                target_cond = neg_encoded_cache[ckey]
+                if neg_converted is not None:
+                    ckey = ("ext", id(m_obj), tuple(x_in.shape), tuple(tuple(s) for s in lat_shapes) if lat_shapes else None)
+                    if ckey not in neg_encoded_cache:
+                        neg_encoded_cache.clear()
+                        neg_encoded_cache[ckey] = comfy.samplers.process_conds(
+                            m_obj, x_in, {"negative": neg_converted}, x_in.device, seed=0, latent_shapes=lat_shapes
+                        )["negative"]
+                    target_cond = neg_encoded_cache[ckey]
+                else:
+                    src_cond = args["cond"]
+                    ckey = ("zero", id(src_cond))
+                    if ckey not in neg_encoded_cache:
+                        neg_encoded_cache.clear()
+                        neg_encoded_cache[ckey] = _zero_text_cond(src_cond)
+                    target_cond = neg_encoded_cache[ckey]
             pr_copy["dit"] = dit_copy
             to_copy["patches_replace"] = pr_copy
             m_opts["transformer_options"] = to_copy
@@ -3914,7 +4020,11 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 bv, ba = base_out.unbind()
                 cv, _ = cond_denoised.unbind() if isinstance(cond_denoised, NestedTensor) else (bv, ba)
                 av, _ = aux_denoised.unbind()
-                gv = _apply_video_apg_guidance(cv, av, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+                xv = x_in.unbind()[0] if isinstance(x_in, NestedTensor) else None
+                gv = _apply_video_apg_guidance(
+                    cv, av, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
+                    x_v=xv, cfg_zero_star=use_czs,
+                )
                 if bv is not cv:
                     gv = gv + (bv - cv)
                 return NestedTensor((gv, ba))
@@ -3931,7 +4041,11 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 if base_out.shape[2] >= vid_n:
                     cv = cond_denoised[:, :, :vid_n].reshape(v_shape)
                     av = aux_denoised[:, :, :vid_n].reshape(v_shape)
-                    gv = _apply_video_apg_guidance(cv, av, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+                    xv = x_in[:, :, :vid_n].reshape(v_shape) if (torch.is_tensor(x_in) and x_in.shape[2] >= vid_n) else None
+                    gv = _apply_video_apg_guidance(
+                        cv, av, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
+                        x_v=xv, cfg_zero_star=use_czs,
+                    )
                     out = base_out.clone()
                     bv = base_out[:, :, :vid_n].reshape(v_shape)
                     if bv.data_ptr() != cv.data_ptr():
@@ -3939,7 +4053,10 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                     out[:, :, :vid_n] = gv.reshape(base_out.shape[0], 1, vid_n)
                     return out
             if torch.is_tensor(base_out) and base_out.ndim == 5:
-                return _apply_video_apg_guidance(cond_denoised, aux_denoised, g_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale)
+                return _apply_video_apg_guidance(
+                    cond_denoised, aux_denoised, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
+                    x_v=x_in if (torch.is_tensor(x_in) and x_in.ndim == 5) else None, cfg_zero_star=use_czs,
+                )
             return base_out
 
         m = model.clone()

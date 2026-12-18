@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -136,12 +136,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "05 \u2014 Kling 4.5 Parity Dynamics Guide",
+      "title": "05 — Kling 4.5 Parity Dynamics Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 05 \u2014 MiniMax H3 Two-Phase 480p Hero (Kling 4.5 Dynamics)\n\nBuilt for **cinematic staging, bold camera choreography, rich chiaroscuro lighting, and fast 480p iteration** across T2V, I2V/FL2V, and Multi-Ref Ref2V on 8 GB+ GPUs.\n\n## Why This Beats Standard Distilled Runs\n- **Qwen3-VL-32B `Q4_K_M`**: Dramatically stronger shot blocking, foreground parallax, and multi-subject staging than `Q2_K`.\n- **Two-Phase Pass 1 (`0s` reload)**: Undistilled `DopeRef` runs the first 3 high-sigma layout steps (`sigma > 0.85`) without distillation mode-collapse, then `DMAD + PDMD` Bypass LoRAs engage automatically (`sigma <= 0.85`) to finish crisply in **10 steps** (`two_phase_8step` for even faster ~80s drafts).\n- **`832\u00d7480` (`0.40 MP`) Hero Base + Dense Pass 1**: +60% more spatial detail than `384p` with 100% dense attention.\n- **1-Click Optional HD Pass 3**: Keep **Enable Pass 3 HD Upscale** `OFF` for ~2 min `480p` de-smeared hero renders. Flip `ON` to upscale to crisp `1344\u00d7768` (`1.60x`) or `1664\u00d7960` (`2.0x`) with `TaoMate-RefVSR-upsampler` + HD Ref2V/Keyframe re-encoding.\n\n## Directing Prompt Tips\n- Use timecoded beats (`[Shot 1]`, `[Shot 2] At 00:01.600, whip-pan cut...`), lens/camera rig (`18mm low-angle orbiting camera`), foreground parallax, rim lighting, and `overall_soundscape:`.\n- **Bypass unused `LoadImage` nodes** in Ref2V (never leave placeholder `example.png` active).\n- Put Anime/Character LoRAs in **Slot 4** (`all_passes`). Toggle **Layout Guidance** to `slg_h3` for extra contrast punch."
+        "# 05 — MiniMax H3 Cinematic Hero (Kling 4.5 Dynamics · Clean & Fast)\n\nBuilt for **cinematic staging, bold camera choreography, filmic contrast (zero overbaking & zero grid artifacts), and fast 480p iteration** across T2V, I2V/FL2V, and Multi-Ref Ref2V on 8 GB+ GPUs.\n\n## Why This Beats Standard Runs\n- **Qwen3-VL-32B `Q4_K_M`**: Dramatically stronger shot blocking, foreground parallax, and multi-subject staging than `Q2_K`.\n- **Baked `DopeRef + DMAD + PDMD + SingV2` + `beta 10` + `balanced` Cache**: `Singularity V2` prevents the harsh/crunchy overbaking and block noise caused by raw `DMAD+PDMD`, while `balanced` DiffusionCache skips ~3 middle steps (`7/10` NFEs) in ~3.5–4 min (`beta 8` for fastest ~2.5 min drafts).\n- **Early `APG-CFG + CFG-Zero*` (Auto-Negative, +2 NFEs)**: Boosts physics momentum, rim lighting, and composition during the first 2 high-sigma steps (`0.985 -> 0.88`) with zero extra CLIP cost and zero color drift.\n- **`832×480` (`0.40 MP`) Hero Base + 100% Dense Pass 1 + Pass-2 De-Smear**: +60% more spatial detail than `384p` with zero block squares and full Pass-2 motion de-smearing.\n- **1-Click Optional HD Pass 3**: Keep **Enable Pass 3 HD Upscale** `OFF` for fast `480p` hero renders. Flip `ON` to upscale to crisp `1344×768` (`1.60x`) or `1664×960` (`2.0x`) with `TaoMate-RefVSR-upsampler` + HD Ref2V/Keyframe re-encoding.\n\n## Directing Prompt Tips\n- Use timecoded beats (`[Shot 1]`, `[Shot 2] At 00:01.600, whip-pan cut...`), lens/camera rig (`18mm low-angle orbiting camera`), foreground parallax, rim lighting, and `overall_soundscape:`.\n- **Bypass unused `LoadImage` nodes** in Ref2V (never leave placeholder `example.png` active).\n- Put Anime/Character LoRAs in **Slot 4** (`all_passes`)."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -836,13 +836,13 @@
           ]
         }
       ],
-      "title": "H3 Unified Model (DMAD-PDMD INT8 / FL2VA)",
+      "title": "UNETLoader H3 Unified Model (Baked DopeRef+SingV2)",
       "properties": {
         "Node name for S&R": "UNETLoader",
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "minimax_h3_DopeRef_pruned_wxa8_gptq_opt.safetensors",
+        "minimax_h3_DopeRef_DMAD_PDMD_SingV2_pruned_wxa8_gptq_opt.safetensors",
         "default"
       ]
     },
@@ -998,13 +998,13 @@
           ]
         }
       ],
-      "title": "H3 Ref2VA Model (Same Hybrid = 0 RAM Swap)",
+      "title": "UNETLoader H3 Ref2VA Model (Same Hybrid = 0 RAM Swap)",
       "properties": {
         "Node name for S&R": "UNETLoader",
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "minimax_h3_DopeRef_pruned_wxa8_gptq_opt.safetensors",
+        "minimax_h3_DopeRef_DMAD_PDMD_SingV2_pruned_wxa8_gptq_opt.safetensors",
         "default"
       ]
     },
@@ -1520,7 +1520,7 @@
         "none",
         0.7,
         0.9,
-        "off",
+        "balanced",
         true,
         "39-42, 49",
         true
@@ -1639,13 +1639,13 @@
           ]
         }
       ],
-      "title": "Pass 1 Schedule (beta 12 + balanced cache)",
+      "title": "MiniMaxH3UpscaleSchedule Pass 1 (beta 10 + balanced cache)",
       "properties": {
         "cnr_id": "h3_latent_4x_tools",
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "two_phase_10step",
+        "beta",
         10,
         1.0,
         false
@@ -2036,7 +2036,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 2 \u2014 Adaptive 4x Temporal Upscaler",
+      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2982,7 +2982,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 3 \u2014 2x Spatial Upscaler (+ True HD Keyframes)",
+      "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -3245,7 +3245,7 @@
       "title": "Two-Phase & Speed Tips",
       "properties": {},
       "widgets_values": [
-        "### Speed vs Quality Presets\n- **Balanced Hero (`two_phase_10step`)**: Best filmic lighting, staging & faces (`~95s` Pass 1 + `~45s` Pass 2 = `~2.3 min` at `480p`).\n- **Fast Hero (`two_phase_8step`)**: Cuts Pass 1 to `~80s` with equally punchy motion.\n- **Extra Contrast Punch**: Switch `Layout Guidance` from `off` to `slg_h3` (`1.5`, `0.97 -> 0.86`, `16-20`).\n- **768p / 960p HD**: Flip `Enable Pass 3 HD Upscale` ON in Control Panel (`1.60x = 1344\u00d7768`, `2.0x = 1664\u00d7960`)."
+        "### Speed vs Quality Presets\n- **Balanced Hero (`beta 10` + `balanced` cache + `Early APG-CFG 2.5`)**: Best filmic lighting, staging & faces (`~7/10` NFEs, zero overbaking, zero block artifacts).\n- **Fast Hero (`beta 8` + `balanced` cache)**: Cuts Pass 1 to `6/8` NFEs (~4 min total 480p Hero including Q4_K_M encode & Pass 2).\n- **10s Clips**: Lower `Resolution` megapixels from `0.40` (`832×480`) to `0.25` (`672×384`) for ~7.5 min total.\n- **768p / 960p HD**: Flip `Enable Pass 3 HD Upscale` ON in Control Panel (`1.60x = 1344×768`, `2.0x = 1664×960`)."
       ]
     },
     {
@@ -3392,17 +3392,17 @@
           ]
         }
       ],
-      "title": "Two-Phase LoRA Stack (DMAD+PDMD <=0.85 \u00b7 Regen2K P3)",
+      "title": "MiniMaxH3MultiBypassLoRA (Slot 1-2 Free · Regen2K P3 · Slot 4 Style)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
       "widgets_values": [
-        "minimax_h3\\minimax_h3_DMAD_8step_full_lora_avg_rank_58_bf16.safetensors",
-        0.85,
-        "after_pass1_layout (P1 finish + P2 + P3)",
-        "minimax_h3\\minimax_h3_pdmd_4step_lora_avg_rank_57_bf16.safetensors",
-        0.333,
-        "after_pass1_layout (P1 finish + P2 + P3)",
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
+        "none",
+        1.0,
+        "all_passes (Pass 1 + 2 + 3)",
         "minimax_h3\\minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
         0.65,
         "pass3_only",
@@ -3494,9 +3494,81 @@
           "link": 89
         },
         {
+          "name": "mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "name": "guidance_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "guidance_scale"
+          },
+          "link": null
+        },
+        {
+          "name": "sigma_start",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sigma_start"
+          },
+          "link": null
+        },
+        {
+          "name": "sigma_end",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sigma_end"
+          },
+          "link": null
+        },
+        {
+          "name": "skip_blocks",
+          "type": "STRING",
+          "widget": {
+            "name": "skip_blocks"
+          },
+          "link": null
+        },
+        {
+          "name": "apg_eta",
+          "type": "FLOAT",
+          "widget": {
+            "name": "apg_eta"
+          },
+          "link": null
+        },
+        {
+          "name": "norm_threshold",
+          "type": "FLOAT",
+          "widget": {
+            "name": "norm_threshold"
+          },
+          "link": null
+        },
+        {
+          "name": "rescaling_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "rescaling_scale"
+          },
+          "link": null
+        },
+        {
           "name": "negative",
           "type": "CONDITIONING",
           "shape": 7,
+          "link": null
+        },
+        {
+          "name": "cfg_zero_star",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "cfg_zero_star"
+          },
           "link": null
         }
       ],
@@ -3515,19 +3587,20 @@
           "slot_index": 0
         }
       ],
-      "title": "Layout Guidance (Optional Early SLG / APG-CFG)",
+      "title": "Layout Guidance (Early APG-CFG + CFG-Zero*)",
       "properties": {
         "Node name for S&R": "MiniMaxH3LayoutGuidance"
       },
       "widgets_values": [
-        "off",
-        1.5,
-        0.97,
-        0.86,
+        "early_apg_cfg",
+        2.5,
+        0.985,
+        0.88,
         "16-20",
         0.35,
         2.5,
-        0.5
+        0.5,
+        true
       ]
     },
     {
@@ -3555,7 +3628,7 @@
           "slot_index": 0
         }
       ],
-      "title": "Enable Pass 3 HD Upscale? (OFF = Fast 480p Hero \u00b7 ON = 768p HD)",
+      "title": "Enable Pass 3 HD Upscale? (OFF = Fast 480p Hero · ON = 768p HD)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean"
       },
@@ -4441,7 +4514,7 @@
     },
     {
       "id": 11,
-      "title": "4. Pass 1 \u2014 Two-Phase 480p Hero (832x480)",
+      "title": "4. Pass 1 — Two-Phase 480p Hero (832x480)",
       "bounding": [
         2805,
         0,
@@ -4454,7 +4527,7 @@
     },
     {
       "id": 12,
-      "title": "5. Pass 2 \u2014 480p Adaptive 4x De-Smear",
+      "title": "5. Pass 2 — 480p Adaptive 4x De-Smear",
       "bounding": [
         3395,
         0,
@@ -4467,7 +4540,7 @@
     },
     {
       "id": 13,
-      "title": "6. Pass 3 \u2014 Optional 768p/960p HD Upscale (Toggleable)",
+      "title": "6. Pass 3 — Optional 768p/960p HD Upscale (Toggleable)",
       "bounding": [
         4435,
         0,
