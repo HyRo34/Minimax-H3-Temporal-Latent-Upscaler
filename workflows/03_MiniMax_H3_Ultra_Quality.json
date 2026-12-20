@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -136,12 +136,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "03 \u2014 Full Ultra Quality Guide",
+      "title": "03 — Full Ultra Quality Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 03 \u2014 MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) \u2014 beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344\u00d7768` (or `1920\u00d71088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344\u00d7768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920\u00d71088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.0`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) \u2014 `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
+        "# 03 — MiniMax H3 Full Ultra Quality (3-Pass HD)\n\nMaximum visual fidelity across **T2V, I2V, FL2V, and Multi-Ref Ref2V** on 8 GB+ GPUs.\n\n### What Makes Ultra Different\n- **Pass 1 (`beta 12` + `res_multistep` + `balanced` spatial-patch cache)**: Runs `9/12` steps (`~60s` 3s) — beats `beta 8` on sharpness & flicker across both anime and live-action. Set `block_cache = off` for uncached `12/12`.\n- **True Full-Res I2V/FL2V Keyframe Lock**: Pass 3 automatically re-encodes `Image 1` / `Image 2` at true `1344×768` (or `1920×1088` at `2.85x`) for `+4.0 dB` facial & text fidelity across the full clip.\n- **Ref2V `720p` + `exact_kv_and_rows`**: `6x` sharper reference latents with zero reference sparsification.\n- **Pass 2**: Native single-pass `4x` V2 (`DeGhostTemporalBridge`) + burst crop + `distilled_2step` (`DMAD Re-Noise`).\n- **Pass 3 (`distilled_2step_polish`, `[0.65, 0.32, 0.0]` `euler`)**: 2-step `LBH 3D` `2.0x` (`1344×768`) matches ~97% of 4-step dense quality (`~90s` vs `350s`). Set `spatial_scale = 2.85` for true `1080p` (`1920×1088`).\n- **VAE**: `Sol-H3-VAE` (`post_sharpen = 0.0`, 8x faster) or swap to `minimax_h3_video_vae_fp8mix.safetensors` (`post_sharpen = 0.0`) for reference FP16-matched decoding.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) — `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -1024,103 +1024,11 @@
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "clip",
           "name": "clip",
           "type": "CLIP",
           "link": 20
         },
         {
-          "localized_name": "vae",
-          "name": "vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 22
-        },
-        {
-          "localized_name": "audio_vae",
-          "name": "audio_vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 24
-        },
-        {
-          "label": "ref_image_0",
-          "localized_name": "ref_image_0",
-          "name": "ref_images.ref_image_0",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 15
-        },
-        {
-          "label": "ref_image_1",
-          "localized_name": "ref_image_1",
-          "name": "ref_images.ref_image_1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 16
-        },
-        {
-          "label": "ref_image_2",
-          "localized_name": "ref_image_2",
-          "name": "ref_images.ref_image_2",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 17
-        },
-        {
-          "label": "ref_video_0",
-          "localized_name": "ref_video_0",
-          "name": "ref_videos.ref_video_0",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "label": "ref_video_audio_0",
-          "localized_name": "ref_video_audio_0",
-          "name": "ref_video_audios.ref_video_audio_0",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_video_audio_1",
-          "name": "ref_video_audios.ref_video_audio_1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_video_audio_2",
-          "name": "ref_video_audios.ref_video_audio_2",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "label": "ref_audio_0",
-          "localized_name": "ref_audio_0",
-          "name": "ref_audios.ref_audio_0",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": 18
-        },
-        {
-          "localized_name": "ref_audio_1",
-          "name": "ref_audios.ref_audio_1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_audio_2",
-          "name": "ref_audios.ref_audio_2",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "prompt",
           "name": "prompt",
           "type": "STRING",
           "widget": {
@@ -1129,7 +1037,6 @@
           "link": 5
         },
         {
-          "localized_name": "width",
           "name": "width",
           "type": "INT",
           "widget": {
@@ -1138,7 +1045,6 @@
           "link": 8
         },
         {
-          "localized_name": "height",
           "name": "height",
           "type": "INT",
           "widget": {
@@ -1147,7 +1053,6 @@
           "link": 9
         },
         {
-          "localized_name": "length",
           "name": "length",
           "type": "INT",
           "widget": {
@@ -1156,12 +1061,101 @@
           "link": 12
         },
         {
-          "localized_name": "ref_image_size",
-          "name": "ref_image_size",
-          "type": "COMBO",
-          "widget": {
-            "name": "ref_image_size"
-          },
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 22
+        },
+        {
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 24
+        },
+        {
+          "name": "ref_images",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_image_0",
+          "name": "ref_images.ref_image_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 15
+        },
+        {
+          "label": "ref_image_1",
+          "name": "ref_images.ref_image_1",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 16
+        },
+        {
+          "label": "ref_image_2",
+          "name": "ref_images.ref_image_2",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 17
+        },
+        {
+          "name": "ref_images.ref_image_3",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_videos",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_video_0",
+          "name": "ref_videos.ref_video_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_videos.ref_video_1",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_video_audio_0",
+          "name": "ref_video_audios.ref_video_audio_0",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios.ref_video_audio_1",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "ref_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_audio_0",
+          "name": "ref_audios.ref_audio_0",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 18
+        },
+        {
+          "name": "ref_audios.ref_audio_1",
+          "shape": 7,
+          "type": "AUDIO",
           "link": null
         }
       ],
@@ -1495,6 +1489,14 @@
             "name": "auto_oom_guard"
           },
           "link": null
+        },
+        {
+          "name": "sparse_start_percent",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sparse_start_percent"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1523,7 +1525,8 @@
         "balanced",
         true,
         "39-42, 49",
-        true
+        true,
+        0.25
       ]
     },
     {
@@ -1831,6 +1834,14 @@
             "name": "s_noise"
           },
           "link": null
+        },
+        {
+          "name": "renoise_min_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "renoise_min_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1849,7 +1860,8 @@
         "Node name for S&R": "MiniMaxH3DMADReNoiseSampler"
       },
       "widgets_values": [
-        1.0
+        1.0,
+        0.0
       ]
     },
     {
@@ -2036,7 +2048,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 2 \u2014 Adaptive 4x Temporal Upscaler",
+      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2981,7 +2993,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 3 \u2014 2x Spatial Upscaler (+ True HD Keyframes)",
+      "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -3244,7 +3256,7 @@
       "title": "8 GB OOM Protection & Tips",
       "properties": {},
       "widgets_values": [
-        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `68K` tokens** (`~226f` dilated at `1344\u00d7768`) with zero window seams.\n- **5s\u201310s clips & `1080p` (`spatial_scale = 2.85`)**: automatically engages optimal **`46K` ContextWindows** + chunked `Sol-H3-VAE` decode (`~3\u20134.8 GB` peak VRAM, zero OOM).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3\u00d73` patch motion guard to prevent limb ghosting."
+        "### Automatic 8 GB VRAM Protection\n\n- **Single-pass up to `56K–60K` tokens** on 8 GB GPUs (`auto_oom_guard = True`) with proactive unloading of finished auxiliary models (`TaoMate`/`LBH` upscaler, `AudioVAE`, `VideoVAE`) before Pass 3.\n- **5s–10s clips & `1080p`/`1088p` (`spatial_scale = 2.85` from `384p`)**: automatically engages calibrated **`52K–56K` ContextWindows** (with fast `ov=2t` overlap on `1088p+`) + chunked `Sol-H3-VAE` decode (`zero OOM`).\n- **Spatial-Patch Cache (`balanced`)**: runs `9/12` steps on Pass 1 (`-24%` time) with `3×3` patch motion guard to prevent limb ghosting."
       ]
     },
     {
@@ -3362,6 +3374,22 @@
             "name": "passes_4"
           },
           "link": null
+        },
+        {
+          "name": "exclude_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "exclude_audio"
+          },
+          "link": null
+        },
+        {
+          "name": "split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -3378,7 +3406,7 @@
           ]
         }
       ],
-      "title": "Multi-Bypass LoRA Stack (4 Slots \u00b7 Per-Pass)",
+      "title": "Multi-Bypass LoRA Stack (4 Slots · Per-Pass)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -3395,7 +3423,8 @@
         "none",
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
-        true
+        true,
+        0.85
       ]
     },
     {
@@ -3497,7 +3526,7 @@
       5,
       0,
       19,
-      13,
+      1,
       "STRING"
     ],
     [
@@ -3521,7 +3550,7 @@
       6,
       0,
       19,
-      14,
+      2,
       "INT"
     ],
     [
@@ -3529,7 +3558,7 @@
       6,
       1,
       19,
-      15,
+      3,
       "INT"
     ],
     [
@@ -3553,7 +3582,7 @@
       8,
       1,
       19,
-      16,
+      4,
       "INT"
     ],
     [
@@ -3577,7 +3606,7 @@
       9,
       0,
       19,
-      3,
+      8,
       "IMAGE"
     ],
     [
@@ -3585,7 +3614,7 @@
       10,
       0,
       19,
-      4,
+      9,
       "IMAGE"
     ],
     [
@@ -3593,7 +3622,7 @@
       11,
       0,
       19,
-      5,
+      10,
       "IMAGE"
     ],
     [
@@ -3601,7 +3630,7 @@
       12,
       0,
       19,
-      10,
+      19,
       "AUDIO"
     ],
     [
@@ -3633,7 +3662,7 @@
       14,
       0,
       19,
-      1,
+      5,
       "VAE"
     ],
     [
@@ -3649,7 +3678,7 @@
       15,
       0,
       19,
-      2,
+      6,
       "VAE"
     ],
     [
@@ -4242,7 +4271,7 @@
     },
     {
       "id": 17,
-      "title": "3B. Bypass LoRAs (Optional \u2014 Multi-LoRA Stack)",
+      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
       "bounding": [
         2195,
         1181,
@@ -4255,7 +4284,7 @@
     },
     {
       "id": 11,
-      "title": "4. Pass 1 \u2014 Base Generation (384p)",
+      "title": "4. Pass 1 — Base Generation (384p)",
       "bounding": [
         2805,
         0,
@@ -4268,7 +4297,7 @@
     },
     {
       "id": 12,
-      "title": "5. Pass 2 \u2014 384p Adaptive 4x De-Smear",
+      "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
       "bounding": [
         3395,
         0,
@@ -4281,7 +4310,7 @@
     },
     {
       "id": 13,
-      "title": "6. Pass 3 \u2014 768p/1080p 2-Step Ultra HD Polish",
+      "title": "6. Pass 3 — 768p/1080p 2-Step Ultra HD Polish",
       "bounding": [
         4435,
         0,

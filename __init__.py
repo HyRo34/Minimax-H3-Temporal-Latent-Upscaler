@@ -1,4 +1,5 @@
 """MiniMax H3 Latent Temporal Upscaler (De-Smear / De-Rope) custom nodes for ComfyUI."""
+import copy
 import gc
 from itertools import accumulate
 import json
@@ -84,17 +85,52 @@ def _spatial_checkpoint_options():
     return ["auto", *models, "same_as_temporal"]
 
 
+def _resolve_folder_file(folder, filename):
+    """Resolve a ComfyUI model/LoRA path across Windows/Linux separators and optional subfolders."""
+    raw = str(filename or "").strip()
+    if not raw or raw == "none":
+        raise FileNotFoundError(f"No file selected for '{folder}'.")
+    path = folder_paths.get_full_path(folder, raw)
+    if path:
+        return path
+    norm_os = raw.replace("\\", os.sep).replace("/", os.sep)
+    path = folder_paths.get_full_path(folder, norm_os)
+    if path:
+        return path
+    target_norm = raw.replace("\\", "/").lower()
+    target_base = target_norm.rsplit("/", 1)[-1]
+    candidates = folder_paths.get_filename_list(folder) if folder in folder_paths.folder_names_and_paths else []
+    for cand in candidates:
+        if cand.replace("\\", "/").lower() == target_norm:
+            found = folder_paths.get_full_path(folder, cand)
+            if found:
+                return found
+    base_matches = [cand for cand in candidates if cand.replace("\\", "/").rsplit("/", 1)[-1].lower() == target_base]
+    if base_matches:
+        found = folder_paths.get_full_path(folder, base_matches[0])
+        if found:
+            return found
+    return folder_paths.get_full_path_or_raise(folder, norm_os)
+
+
 def _resolve_spatial_checkpoint(selection):
     """Resolve a dedicated H3 spatial upscaler path, or (None, None) to use the temporal checkpoint."""
     choice = (selection or "auto").strip()
     if choice == "same_as_temporal":
         return None, None
     if choice != "auto":
-        return folder_paths.get_full_path_or_raise(SPATIAL_MODELS, choice), choice
+        return _resolve_folder_file(SPATIAL_MODELS, choice), choice
 
     def _rank(name):
         low = name.lower()
-        score = 4 if ("minimax" in low and "h3" in low) else (2 if ("h3" in low or "minimax" in low) else 0)
+        if "taomate" in low and ("upscal" in low or "refvsr" in low):
+            score = 6
+        elif "minimax" in low and "h3" in low:
+            score = 4
+        elif "h3" in low or "minimax" in low:
+            score = 2
+        else:
+            score = 0
         if "upscal" in low or "spatial" in low:
             score += 1
         if "temporal" in low:
@@ -947,7 +983,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             report += "\nPass-1 audio latent time-stretched onto dilated clock (lip-sync locked)."
         output["noise_mask"] = NestedTensor((video_mask, torch.zeros_like(audio_mask)))
 
-        checkpoint_path = folder_paths.get_full_path_or_raise(TEMPORAL_MODELS, checkpoint) if checkpoint != "none" else None
+        checkpoint_path = _resolve_folder_file(TEMPORAL_MODELS, checkpoint) if checkpoint != "none" else None
         use_decoupled_spatial = (
             needs_spatial
             and spatial_path is not None
@@ -1232,6 +1268,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                 io.Combo.Input(
                     "scheduler",
                     options=[
+                        "flashgen_5step",
+                        "flashgen_6step",
+                        "flashgen_4step",
                         "dmad_6step",
                         "dmad_5step",
                         "dmad_4step",
@@ -1246,7 +1285,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_1step_desmear",
                         "distilled_2step_polish",
                         "distilled_1step_polish",
+                        "taomate_1step",
                         "taomate_2step",
+                        "flashgen_1step_hd",
                         "openregen_ic_2step",
                         "openregen_ic_up3",
                         "beta",
@@ -1300,6 +1341,18 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                     logging.info("[MiniMaxH3UpscaleSchedule] noise_mask is all zero -> skipping Pass 2 (0 steps).")
                     return io.NodeOutput(torch.empty((0,), dtype=torch.float32))
 
+        if scheduler == "flashgen_5step":
+            tail = torch.tensor([1.0, 0.92, 0.78, 0.56, 0.28, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] flashgen_5step -> 5 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "flashgen_6step":
+            tail = torch.tensor([1.0, 0.93, 0.82, 0.66, 0.46, 0.24, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] flashgen_6step -> 6 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "flashgen_4step":
+            tail = torch.tensor([1.0, 0.90, 0.70, 0.38, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] flashgen_4step -> 4 steps, tail=%s", [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
         if scheduler == "dmad_6step":
             # Anchored 6-step DMAD curve with a 0.425 mid-sigma step to preserve photorealistic
             # 35mm wet-skin speculars and cinematic lighting while staying 25% faster than beta 8.
@@ -1375,6 +1428,14 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
         if scheduler == "distilled_2step_polish":
             tail = torch.tensor([0.65, 0.32, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] distilled_2step_polish -> 2 steps, tail=[0.65, 0.32, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "taomate_1step":
+            tail = torch.tensor([0.45, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] taomate_1step -> 1 step, tail=[0.45, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "flashgen_1step_hd":
+            tail = torch.tensor([0.45, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] flashgen_1step_hd -> 1 step, tail=[0.45, 0.0]")
             return io.NodeOutput(tail)
         if scheduler == "taomate_2step":
             tail = torch.tensor([0.50, 0.3243, 0.0], dtype=torch.float32)
@@ -2057,7 +2118,7 @@ _BYPASS_LORA_CACHE_MAX = 4
 
 
 def _load_cached_lora_sd(lora_name):
-    path = folder_paths.get_full_path_or_raise("loras", lora_name)
+    path = _resolve_folder_file("loras", lora_name)
     mtime = Path(path).stat().st_mtime
     cached = _BYPASS_LORA_STATE_CACHE.get(path)
     if cached is not None and cached[0] == mtime:
@@ -2194,6 +2255,9 @@ class _H3DiffusionCache:
 
         in_phase = self.detail_protection <= t_base <= self.composition_cutoff
         if _H3_STEP_GATED_ACTIVE[0] and sigma > 0.78:
+            in_phase = False
+        lg_band = transformer_options.get("_h3_layout_guidance_band")
+        if lg_band is not None and lg_band[0] <= sigma <= lg_band[1]:
             in_phase = False
         can_skip = False
         if (
@@ -2342,15 +2406,21 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
                 if rid in seen_ids:
                     continue
                 seen_ids.add(rid)
+                km = r.get("keep_mask") if isinstance(r, dict) else None
+                km_count = int(km.sum().item()) if (torch.is_tensor(km) and km.dtype == torch.bool) else None
                 if r.get("kind") in ("video", "video_audio") and r.get("latent_t"):
                     rt = int(r["latent_t"])
                     r_per_t = (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
                     if rt == t:
-                        synced_ref_tok_per_t += r_per_t
+                        if km_count is not None:
+                            synced_ref_tok_per_t += max(1, (km_count + rt - 1) // rt)
+                        else:
+                            synced_ref_tok_per_t += r_per_t
                     else:
-                        static_ref_tokens += rt * r_per_t
+                        static_ref_tokens += km_count if km_count is not None else (rt * r_per_t)
                 elif r.get("kind") == "image" and r.get("latent_h"):
-                    static_ref_tokens += (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+                    full_n = (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+                    static_ref_tokens += km_count if km_count is not None else full_n
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
@@ -2359,14 +2429,25 @@ _H3_LAST_PASS1_AREA = [0]
 _H3_CURRENT_STEP_SIGMA = [1.0]
 _H3_STEP_GATED_ACTIVE = [False]
 _STEP_GATED_MODES = {"p1_gt", "p1_le", "after_p1_layout"}
-_TWO_PHASE_RAMP_HALF_WIDTH = 0.06
+_TWO_PHASE_RAMP_HALF_WIDTH = 0.0
 
 
 def _get_active_pass_context():
     return _H3_ACTIVE_PASS_CONTEXT[-1] if _H3_ACTIVE_PASS_CONTEXT else (1, 1.0)
 
 
-def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t):
+def _is_zero_noise_tensor(noise):
+    if noise is None:
+        return False
+    if isinstance(noise, NestedTensor):
+        parts = noise.unbind()
+        return bool(parts) and all((part.numel() == 0 or not bool(part.any().item())) for part in parts if torch.is_tensor(part))
+    if torch.is_tensor(noise):
+        return noise.numel() == 0 or not bool(noise.any().item())
+    return False
+
+
+def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=False):
     lat_area = int(h_lat) * int(w_lat)
     if start_sigma > 0.92:
         if lat_area > 0:
@@ -2374,6 +2455,8 @@ def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t):
         return 1
     p1_area = _H3_LAST_PASS1_AREA[0]
     is_upscaled = (lat_area > int(p1_area * 1.25)) if p1_area > 0 else (lat_area > 2200)
+    if is_p1_continuation and not is_upscaled:
+        return 1
     return 3 if (is_upscaled or synced_ref_per_t > 0) else 2
 
 
@@ -2418,7 +2501,10 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     _, h_lat, w_lat, _, _, synced_ref_per_t = _estimate_h3_tokens(
         latent_image, latent_shapes, getattr(guider, "conds", None) if guider is not None else None
     )
-    pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+    noise_in = kwargs.get("noise", args[0] if len(args) > 0 else None)
+    mask_in = kwargs.get("denoise_mask", args[4] if len(args) > 4 else None)
+    is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
+    pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
     hooks = None
     if guider is not None and getattr(guider, "model_patcher", None) is not None:
         hooks = guider.model_patcher.model_options.get("_h3_bypass_hooks")
@@ -2838,6 +2924,101 @@ def _install_fast_bypass_lora_patch():
         pass
 
 
+_H3_PRUNED_LAYOUT_CACHE = {}
+
+
+def _install_h3_ref_prune_patch():
+    """Idempotently teach MiniMaxH3Model._cond_video_rows to apply optional per-ref keep_mask tensors."""
+    try:
+        from comfy.ldm.minimax.model import MiniMaxH3Model, patchify_video, VISUAL_COND_TIMESTEP
+        if getattr(MiniMaxH3Model, "_h3_ref_prune_patched", False):
+            return
+        _orig_cond_video_rows = MiniMaxH3Model._cond_video_rows
+
+        def _h3_pruned_cond_video_rows(self, payload, device):
+            masks = payload.get("_h3_cond_video_keep_masks")
+            if not masks or not any(m is not None for m in masks):
+                return _orig_cond_video_rows(self, payload, device)
+            rows = []
+            aug = payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP)
+            seed = int(payload.get("seed", 0))
+            latents = payload.get("cond_video_latents", [])
+            for idx, z in enumerate(latents):
+                r = patchify_video(z.to(torch.float32), self.patch_size)
+                if aug < 1.0:
+                    gen = torch.Generator("cpu").manual_seed(seed)
+                    noise = torch.randn(r.shape, generator=gen, dtype=torch.float32)
+                    r = aug * r + (1.0 - aug) * noise.to(r.device)
+                m = masks[idx] if idx < len(masks) else None
+                if m is not None and m.numel() == r.shape[0]:
+                    r = r[m.to(r.device)]
+                rows.append(r.to(device))
+            return torch.cat(rows, dim=0) if rows else None
+
+        MiniMaxH3Model._cond_video_rows = _h3_pruned_cond_video_rows
+        MiniMaxH3Model._h3_ref_prune_patched = True
+    except Exception as exc:
+        logging.warning("[MiniMaxH3RefPrune] Failed to install _cond_video_rows patch: %s", exc)
+
+
+def _compact_h3_layout_with_masks(orig_layout, refs):
+    """Return a compacted PackedLayout keeping exact 3D RoPE position_ids for surviving ref tokens."""
+    ref_img_masks = []
+    for blk in refs or ():
+        if isinstance(blk, dict) and blk.get("kind") in ("image", "video", "video_audio"):
+            km = blk.get("keep_mask")
+            ref_img_masks.append(km if (torch.is_tensor(km) and km.dtype == torch.bool) else None)
+    if not any(m is not None for m in ref_img_masks):
+        return orig_layout
+
+    cache_key = (
+        orig_layout.signature,
+        tuple(orig_layout.segments),
+        tuple((id(m), int(m.numel()), int(m.sum().item())) if m is not None else None for m in ref_img_masks),
+    )
+    cached = _H3_PRUNED_LAYOUT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    keep_seq = torch.ones(orig_layout.seq_len, dtype=torch.bool)
+    new_segments = []
+    img_pos, img_update = [], []
+    audio_pos, audio_update = [torch.zeros(0, dtype=torch.long)], [torch.zeros(0, dtype=torch.bool)]
+    ref_idx = 0
+    row = 0
+    for a, b, kind in orig_layout.segments:
+        n = b - a
+        if kind == "ref_img":
+            km = ref_img_masks[ref_idx] if ref_idx < len(ref_img_masks) else None
+            ref_idx += 1
+            if km is not None and km.numel() == n:
+                keep_seq[a:b] = km.cpu()
+                n = int(km.sum().item())
+        if n <= 0:
+            continue
+        new_segments.append((row, row + n, kind))
+        if kind in ("cond", "ref_img", "video"):
+            img_pos.append(torch.arange(row, row + n, dtype=torch.long))
+            img_update.append(torch.ones(n, dtype=torch.bool) if kind == "video" else torch.zeros(n, dtype=torch.bool))
+        elif kind in ("cond_audio", "ref_audio", "audio"):
+            audio_pos.append(torch.arange(row, row + n, dtype=torch.long))
+            audio_update.append(torch.ones(n, dtype=torch.bool) if kind == "audio" else torch.zeros(n, dtype=torch.bool))
+        row += n
+
+    new_layout = copy.copy(orig_layout)
+    new_layout.seq_len = row
+    new_layout.position_ids = orig_layout.position_ids[keep_seq]
+    new_layout.segments = new_segments
+    new_layout.img_pos = torch.cat(img_pos) if img_pos else torch.zeros(0, dtype=torch.long)
+    new_layout.img_update = torch.cat(img_update) if img_update else torch.zeros(0, dtype=torch.bool)
+    new_layout.audio_pos = torch.cat(audio_pos)
+    new_layout.audio_update = torch.cat(audio_update)
+    if len(_H3_PRUNED_LAYOUT_CACHE) >= 8:
+        _H3_PRUNED_LAYOUT_CACHE.pop(next(iter(_H3_PRUNED_LAYOUT_CACHE)))
+    _H3_PRUNED_LAYOUT_CACHE[cache_key] = new_layout
+    return new_layout
+
+
 class MiniMaxH3FastPatch(io.ComfyNode):
     """All-in-one zero-reload acceleration patch for MiniMax H3 (Bypass LoRA + Pass-2 Gating + Spark-Attn + Block Cache)."""
 
@@ -2927,7 +3108,16 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     "auto_oom_guard",
                     default=True,
                     optional=True,
-                    tooltip="Automatically protects 5s-10s 4x-expanded clips and 1080p renders from VRAM OOM: keeps up to ~68K tokens single-pass on 8 GB and engages optimal minimal-overlap 46K MiniMaxH3ContextWindows only above budget.",
+                    tooltip="Automatically protects 5s-10s 4x-expanded clips and 1080p/1088p renders from VRAM OOM: keeps up to ~56K-60K tokens single-pass on 8 GB, evicts finished auxiliary models before Pass 3, and engages optimal MiniMaxH3ContextWindows above budget.",
+                ),
+                io.Float.Input(
+                    "sparse_start_percent",
+                    default=0.15,
+                    min=0.0,
+                    max=0.60,
+                    step=0.05,
+                    optional=True,
+                    tooltip="Pass-1 fraction of steps kept dense before Sol-Attn/Spark-Attn starts (0.15 keeps the first 2-3 high-sigma layout steps dense for crisp composition & faces; Pass 2/3 always start sparse immediately).",
                 ),
             ],
             outputs=[
@@ -2952,11 +3142,13 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         fp16_accumulation=True,
         spark_dense_blocks="39-42, 49",
         auto_oom_guard=True,
+        sparse_start_percent=0.15,
     ):
         if torch.cuda.is_available() and hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
             torch.backends.cuda.matmul.allow_fp16_accumulation = bool(fp16_accumulation)
 
         _install_fast_bypass_lora_patch()
+        _install_h3_ref_prune_patch()
 
         # Enable chunked SwiGLU MLP on long HD sequences (>8192 tokens) to cut peak activation VRAM by ~0.8-1.2 GB
         # with bit-identical math and zero malloc_graph breaks, keeping 3-5s dilated 768p clips full-context on 8 GB GPUs.
@@ -3001,6 +3193,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
             # Gracefully fall back if running an older ComfyUI without text_and_audio sink mode.
             eff_sink = ref_sparsity
             eff_dense = str(spark_dense_blocks or "").strip()
+            eff_start_pct = float(sparse_start_percent) if attention_mode in ("sol_attn", "auto_spark") else 0.0
             if attention_mode == "sol_attn":
                 sel = {"selection": "sol-attn", "tau": 1.3}
                 eff_extra_tok = 256
@@ -3014,7 +3207,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 m = BlockSparseAttention.execute(
                     m,
                     selection=sel,
-                    start_percent=0.0,
+                    start_percent=eff_start_pct,
                     end_percent=1.0,
                     dense_blocks=eff_dense,
                     min_tokens=eff_min,
@@ -3026,7 +3219,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 m = BlockSparseAttention.execute(
                     m,
                     selection=sel,
-                    start_percent=0.0,
+                    start_percent=eff_start_pct,
                     end_percent=1.0,
                     dense_blocks=eff_dense,
                     min_tokens=eff_min,
@@ -3102,12 +3295,17 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         dev = getattr(guider.model_patcher, "load_device", None)
                         if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
                             vram_gb = torch.cuda.get_device_properties(dev).total_memory / (1024 ** 3)
-                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t)
+                        noise_in = kwargs.get("noise", args[0] if len(args) > 0 else None)
+                        mask_in = kwargs.get("denoise_mask", args[4] if len(args) > 4 else None)
+                        is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
+                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
                         active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
                         excess_lora_gb = max(0.0, active_lora_gb - 0.20)
-                        accum_gb = max(0.0, (vid_tok - 120_000) / 180_000.0)
+                        accum_gb = min(0.35, max(0.0, (vid_tok - 120_000) / 600_000.0))
                         extra_res_gb = max(0.0, (model_management.extra_reserved_memory() / (1024 ** 3)) - 2.0)
                         eff_topk = float(getattr(sparse_patch, "topk_ratio", 0.10)) if sparse_patch is not None else 0.10
+                        if is_refine and n_steps == 1 and eff_topk > 0.16:
+                            eff_topk = 0.16
                         spark_extra_gb = max(0.0, (eff_topk - 0.10) * 6.0) if (is_refine and total_tok > 50_000) else 0.0
                         eff_vram_gb = max(3.2, vram_gb - excess_lora_gb * 2.2 - accum_gb - extra_res_gb - spark_extra_gb)
                         vram_scale = max(0.35, eff_vram_gb / 8.0)
@@ -3117,10 +3315,26 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             or active_lora_gb > 0.01
                         )
                         dense_budget = int(28_000 * vram_scale)
-                        full_ctx_budget = int((74_000 if has_active_lora else 78_000) * vram_scale)
+                        full_ctx_budget = int((56_000 if has_active_lora else 60_000) * vram_scale)
                         # Pass-1 Quality Guard: 5s-10s clips (10K-22K tokens) should never suffer 10% Spark-Attn
                         # from step 1 while forming global lighting, faces, and composition. Keep Pass 1 dense
                         # up to 24K tokens (under auto_spark), and if larger keep the first 25% of steps dense + >=20% Spark.
+                        if is_refine and sparse_patch is not None and getattr(sparse_patch, "sigma_start", 1e9) < 1e8:
+                            # Pass 2 / Pass 3 / Stage-1B refinements already have locked layout; start sparse immediately.
+                            saved_sigma_start = sparse_patch.sigma_start
+                            sparse_patch.sigma_start = 1e9
+                        if (
+                            not is_refine
+                            and attention_mode == "sol_attn"
+                            and sparse_patch is not None
+                            and total_tok >= eff_min
+                        ):
+                            logging.info(
+                                "[MiniMaxH3FastPatch] Pass-1 Sol-Attn (%s): %d visual+ref tokens -> dense first %.0f%% steps, Sol-Attn (tau=1.3, extra=256) afterward.",
+                                getattr(sparse_patch, "sink_conditioning", "exact_kv_and_rows"),
+                                total_tok,
+                                float(sparse_start_percent) * 100.0,
+                            )
                         if (
                             not is_refine
                             and attention_mode == "auto_spark"
@@ -3185,51 +3399,52 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             and sparse_patch is not None
                             and getattr(sparse_patch, "spark_attn", False)
                         ):
-                            if getattr(sparse_patch, "topk_ratio", 0.0) > 0.12:
+                            if getattr(sparse_patch, "topk_ratio", 0.0) > 0.16:
                                 saved_topk_ratio = sparse_patch.topk_ratio
-                                sparse_patch.topk_ratio = 0.12
+                                sparse_patch.topk_ratio = 0.16
                             if ref_tok == 0 and getattr(sparse_patch, "sink_conditioning", "") in ("exact_kv_and_rows", "text_and_audio"):
                                 saved_sink_cond = sparse_patch.sink_conditioning
                                 sparse_patch.sink_conditioning = "exact_kv"
+                        if is_refine and total_tok > dense_budget:
+                            try:
+                                cur_mp = guider.model_patcher
+                                unloaded_aux = []
+                                for idx_m in range(len(model_management.current_loaded_models) - 1, -1, -1):
+                                    lm = model_management.current_loaded_models[idx_m]
+                                    if lm.model is cur_mp or lm.model.is_clone(cur_mp):
+                                        continue
+                                    cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
+                                    if cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL"):
+                                        lm.model_unload()
+                                        model_management.current_loaded_models.pop(idx_m)
+                                        unloaded_aux.append(cls_name)
+                                if unloaded_aux:
+                                    logging.info(
+                                        "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before Pass-3: %s.",
+                                        ", ".join(unloaded_aux),
+                                    )
+                                    model_management.soft_empty_cache()
+                            except Exception:
+                                pass
                         if total_tok > full_ctx_budget and "context_handler" not in guider.model_options:
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
-                            win_budget = int((68_000 if has_active_lora else 72_000) * vram_scale)
+                            win_budget = int((52_000 if has_active_lora else 56_000) * vram_scale)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
                             max_win_t = max(7, ((raw_t - 2) // 5) * 5 + 2)
                             if max_win_t < t_lat:
-                                # Full-length IC video refs already anchor cross-window continuity, so 2t (5f) overlap
-                                # avoids ~3.5x redundant overlap compute while staying seam-free on 10s+ clips.
-                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17) else 7
+                                # Full-length IC video refs and short high-res Pass-3 refine windows (<=22t, e.g. 1088p+)
+                                # are already anchored by Pass 1+2, so 2t (5f) pyramid overlap cuts window count ~40%
+                                # while staying seam-free on 10s+ clips.
+                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17 or (is_refine and max_win_t <= 22)) else 7
                                 # Shrink window to minimal 5*k+2 size keeping the same window count (avoids wasted overlap)
                                 stride_max = max(1, max_win_t - ov_t)
                                 n_wins = max(2, math.ceil((t_lat - ov_t) / stride_max))
                                 min_win_raw = math.ceil((t_lat + (n_wins - 1) * ov_t) / n_wins)
                                 win_t = min(max_win_t, max(ov_t + 5, ((min_win_raw - 2 + 4) // 5) * 5 + 2))
                                 ctx_mem_scale[0] = float(win_t) / float(t_lat)
-                                # Evict finished auxiliary models (e.g. 658 MB LatentUpscaler, 576 MB AudioVAE)
-                                # before high-res windowed Pass 3 so comfy_aimdo has maximum VRAM headroom.
-                                try:
-                                    cur_mp = guider.model_patcher
-                                    unloaded_aux = []
-                                    for idx_m in range(len(model_management.current_loaded_models) - 1, -1, -1):
-                                        lm = model_management.current_loaded_models[idx_m]
-                                        if lm.model is cur_mp or lm.model.is_clone(cur_mp):
-                                            continue
-                                        cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
-                                        if cls_name in ("MiniMaxH3LatentUpscaler", "MiniMaxH3AudioVAE", "AutoencoderKL"):
-                                            lm.model_unload()
-                                            model_management.current_loaded_models.pop(idx_m)
-                                            unloaded_aux.append(cls_name)
-                                    if unloaded_aux:
-                                        logging.info(
-                                            "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before Pass-3 windows: %s.",
-                                            ", ".join(unloaded_aux),
-                                        )
-                                except Exception:
-                                    pass
                                 model_management.soft_empty_cache()
                                 ctx_kwargs = dict(
                                     context_schedule=comfy.context_windows.get_matching_context_schedule(
@@ -3289,8 +3504,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
 
             m.add_wrapper(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, _outer_sample_gate)
 
-        # Continuous-ODE final-step IC-ref drop: strips full-length IC video refs tagged with ic_drop_sigma
-        # once sigma <= ic_drop_sigma (keeps IC LoRA + image refs + keyframes intact; ~39% faster final step).
+        # Continuous-ODE step-gated ref drop + 3D-RoPE-preserving reference token pruning:
+        # 1) Strips video refs tagged with ic_drop_sigma or ref_drop_sigma once sigma <= drop_at.
+        # 2) Compacts layout & cond_video_latents for refs carrying keep_mask while preserving exact (t,h,w) RoPE.
         def _h3_ic_step_drop(executor, x, timestep, context, transformer_options={}, minimax_payload=None, **kwargs):
             payload = minimax_payload
             if isinstance(payload, dict) and payload.get("refs"):
@@ -3299,15 +3515,18 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 kept = []
                 dropped = False
                 for blk in payload["refs"]:
-                    drop_at = float(blk.get("ic_drop_sigma", 0.0) or 0.0) if isinstance(blk, dict) else 0.0
-                    if (
-                        drop_at > 0.0
-                        and sigma_v <= drop_at
-                        and blk.get("kind") in ("video", "video_audio")
-                        and int(blk.get("latent_t", -1)) == vt
-                    ):
-                        dropped = True
-                        continue
+                    if isinstance(blk, dict) and blk.get("kind") in ("video", "video_audio"):
+                        ic_drop = float(blk.get("ic_drop_sigma", 0.0) or 0.0)
+                        ref_drop = float(blk.get("ref_drop_sigma", 0.0) or 0.0)
+                        if ic_drop > 0.0 and sigma_v <= ic_drop and int(blk.get("latent_t", -1)) == vt:
+                            dropped = True
+                            continue
+                        if ref_drop > 0.0 and sigma_v <= ref_drop:
+                            full_n = int(blk["latent_t"]) * (int(blk["latent_h"]) // 2) * (int(blk["latent_w"]) // 2)
+                            nb = dict(blk)
+                            nb["keep_mask"] = torch.zeros(full_n, dtype=torch.bool)
+                            kept.append(nb)
+                            continue
                     kept.append(blk)
                 if dropped:
                     payload = {k: v for k, v in payload.items() if k != "layout"}
@@ -3321,6 +3540,29 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         [kf["audio_latent"] for kf in kfs if kf.get("audio_latent") is not None]
                         + [r["audio_latent"] for r in kept if isinstance(r, dict) and r.get("audio_latent") is not None]
                     )
+                active_refs = payload.get("refs") or []
+                has_masks = any(
+                    isinstance(r, dict) and torch.is_tensor(r.get("keep_mask"))
+                    for r in active_refs
+                )
+                if has_masks:
+                    if payload is minimax_payload:
+                        payload = dict(payload)
+                    kfs = payload.get("keyframes") or []
+                    vid_masks = [None for kf in kfs if kf.get("latent") is not None]
+                    for r in active_refs:
+                        if isinstance(r, dict) and "latent" in r:
+                            vid_masks.append(r.get("keep_mask"))
+                    payload["_h3_cond_video_keep_masks"] = vid_masks
+                    orig_layout = payload.get("layout")
+                    if orig_layout is None:
+                        from comfy.ldm.minimax.model import PackedLayout
+                        vs = x[0].shape
+                        orig_layout = PackedLayout(
+                            context.shape[1], int(vs[2]), (int(vs[3]) + 1) // 2 * 2, (int(vs[4]) + 1) // 2 * 2,
+                            int(x[1].shape[-1]), keyframes=payload.get("keyframes"), refs=active_refs,
+                        )
+                    payload["layout"] = _compact_h3_layout_with_masks(orig_layout, active_refs)
             return executor(x, timestep, context, transformer_options, minimax_payload=payload, **kwargs)
 
         m.add_wrapper_with_key(
@@ -3740,7 +3982,7 @@ class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
     def execute(cls, model_name):
         from .temporal_checkpoint import load_resizer
 
-        path = folder_paths.get_full_path_or_raise(SPATIAL_MODELS, model_name)
+        path = _resolve_folder_file(SPATIAL_MODELS, model_name)
         patcher, _, _ = load_resizer(path)
         return io.NodeOutput(patcher)
 
@@ -3774,9 +4016,12 @@ def _apply_video_apg_guidance(
     rescaling_scale=0.5,
     x_v=None,
     cfg_zero_star=False,
+    log_tag=None,
+    sigma_val=None,
 ):
-    """Video-only CFG-Zero* + APG-projected guidance on [B, C, T, H, W] with norm clipping & std rescaling."""
+    """Video-only CFG-Zero* + APG-projected guidance on [B, C, T, H, W] with per-frame RMS clipping & std rescaling."""
     base = cond_v.float()
+    st_val = 1.0
     if cfg_zero_star and x_v is not None:
         xf = x_v.float()
         v_cond = xf - base
@@ -3785,24 +4030,39 @@ def _apply_video_apg_guidance(
         vu_flat = v_uncond.reshape(v_uncond.shape[0], -1)
         st_star = (vc_flat * vu_flat).sum(dim=1, keepdim=True) / (vu_flat.square().sum(dim=1, keepdim=True) + 1e-8)
         st_star = st_star.clamp(0.0, 2.0).reshape([v_cond.shape[0]] + [1] * (v_cond.ndim - 1))
+        st_val = float(st_star.mean().item())
         diff = st_star * v_uncond - v_cond
     else:
         diff = (cond_v - uncond_v).float()
+    frame_dims = (1, 3, 4) if diff.ndim == 5 else tuple(range(1, diff.ndim))
+    raw_rms = diff.pow(2).mean(dim=frame_dims, keepdim=True).sqrt().clamp_min(1e-6)
+    clip_mean = 1.0
     if norm_threshold > 0.0:
-        diff_norm = diff.norm(p=2, dim=(-1, -2, -3), keepdim=True).clamp_min(1e-6)
-        clip = torch.minimum(torch.ones_like(diff_norm), norm_threshold / diff_norm)
+        clip = torch.minimum(torch.ones_like(raw_rms), float(norm_threshold) / raw_rms)
+        clip_mean = float(clip.mean().item())
         diff = diff * clip
     if eta < 0.999:
-        base_unit = F.normalize(base, dim=(-1, -2, -3), eps=1e-6)
-        diff_par = (diff * base_unit).sum(dim=(-1, -2, -3), keepdim=True) * base_unit
+        base_norm = base.pow(2).sum(dim=frame_dims, keepdim=True).sqrt().clamp_min(1e-6)
+        base_unit = base / base_norm
+        diff_par = (diff * base_unit).sum(dim=frame_dims, keepdim=True) * base_unit
         diff_orth = diff - diff_par
         diff = diff_orth + float(eta) * diff_par
     guided = base + diff * float(scale)
     if rescaling_scale > 0.0:
-        base_std = base.std(dim=(1, 2, 3, 4), keepdim=True).clamp_min(1e-6)
-        guided_std = guided.std(dim=(1, 2, 3, 4), keepdim=True).clamp_min(1e-6)
+        base_std = base.std(dim=frame_dims, keepdim=True).clamp_min(1e-6)
+        guided_std = guided.std(dim=frame_dims, keepdim=True).clamp_min(1e-6)
         factor = float(rescaling_scale) * (base_std / guided_std) + (1.0 - float(rescaling_scale))
         guided = guided * factor
+    if log_tag is not None:
+        logging.info(
+            "[MiniMaxH3LayoutGuidance] %s sigma=%.4f scale=%.2f diff_rms=%.3f clip=%.2f st*=%.3f",
+            log_tag,
+            float(sigma_val) if sigma_val is not None else -1.0,
+            float(scale),
+            float(raw_rms.mean().item()),
+            clip_mean,
+            st_val,
+        )
     return guided.to(dtype=cond_v.dtype)
 
 
@@ -3825,20 +4085,20 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 io.Combo.Input(
                     "mode",
                     options=["slg_h3", "early_apg_cfg", "off"],
-                    default="slg_h3",
+                    default="early_apg_cfg",
                     tooltip="slg_h3: skips middle DiT blocks (no negative prompt needed); early_apg_cfg: runs video-only APG-projected CFG using negative conditioning strictly on early Pass-1 layout steps.",
                 ),
                 io.Float.Input(
                     "guidance_scale",
-                    default=1.5,
+                    default=0.5,
                     min=0.0,
                     max=8.0,
-                    step=0.1,
-                    tooltip="Additive guidance weight (slg_h3 sweet spot: 0.8-2.0; early_apg_cfg sweet spot: 1.5-3.0, equivalent to CFG 2.5-4.0).",
+                    step=0.05,
+                    tooltip="Additive guidance weight. Use 0.4-0.6 on distilled/Baked models (DopeRef+DMAD+PDMD+SingV2) for crisp lighting & detail with zero color bleed; use 1.2-2.0 only on undistilled base/Two-Phase models.",
                 ),
                 io.Float.Input(
                     "sigma_start",
-                    default=0.985,
+                    default=0.98,
                     min=0.50,
                     max=1.0,
                     step=0.005,
@@ -3846,7 +4106,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 ),
                 io.Float.Input(
                     "sigma_end",
-                    default=0.82,
+                    default=0.90,
                     min=0.0,
                     max=0.99,
                     step=0.01,
@@ -3874,7 +4134,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                     max=20.0,
                     step=0.1,
                     optional=True,
-                    tooltip="L2 norm clamp on the guidance residual per frame (0.0 disables).",
+                    tooltip="Per-frame RMS norm clamp on the guidance residual (resolution/duration invariant; 0.0 disables).",
                 ),
                 io.Float.Input(
                     "rescaling_scale",
@@ -3894,7 +4154,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                     "cfg_zero_star",
                     default=True,
                     optional=True,
-                    tooltip="Use optimal flow-matching CFG-Zero* projection (s* = <v_cond, v_uncond>/||v_uncond||^2) during early_apg_cfg so high CFG (3.5-5.0) boosts physics & continuity without color drift.",
+                    tooltip="Use optimal flow-matching CFG-Zero* projection (s* = <v_cond, v_uncond>/||v_uncond||^2) during early_apg_cfg to boost physics & continuity without color drift.",
                 ),
             ],
             outputs=[
@@ -3906,10 +4166,10 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
     def execute(
         cls,
         model,
-        mode="slg_h3",
-        guidance_scale=1.5,
-        sigma_start=0.985,
-        sigma_end=0.82,
+        mode="early_apg_cfg",
+        guidance_scale=0.5,
+        sigma_start=0.98,
+        sigma_end=0.90,
         skip_blocks="16-20",
         apg_eta=0.35,
         norm_threshold=2.5,
@@ -4023,7 +4283,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                 xv = x_in.unbind()[0] if isinstance(x_in, NestedTensor) else None
                 gv = _apply_video_apg_guidance(
                     cv, av, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
-                    x_v=xv, cfg_zero_star=use_czs,
+                    x_v=xv, cfg_zero_star=use_czs, log_tag=mode, sigma_val=sig_val,
                 )
                 if bv is not cv:
                     gv = gv + (bv - cv)
@@ -4044,7 +4304,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
                     xv = x_in[:, :, :vid_n].reshape(v_shape) if (torch.is_tensor(x_in) and x_in.shape[2] >= vid_n) else None
                     gv = _apply_video_apg_guidance(
                         cv, av, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
-                        x_v=xv, cfg_zero_star=use_czs,
+                        x_v=xv, cfg_zero_star=use_czs, log_tag=mode, sigma_val=sig_val,
                     )
                     out = base_out.clone()
                     bv = base_out[:, :, :vid_n].reshape(v_shape)
@@ -4055,7 +4315,7 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
             if torch.is_tensor(base_out) and base_out.ndim == 5:
                 return _apply_video_apg_guidance(
                     cond_denoised, aux_denoised, eff_scale, eta=eta, norm_threshold=nthr, rescaling_scale=rscale,
-                    x_v=x_in if (torch.is_tensor(x_in) and x_in.ndim == 5) else None, cfg_zero_star=use_czs,
+                    x_v=x_in if (torch.is_tensor(x_in) and x_in.ndim == 5) else None, cfg_zero_star=use_czs, log_tag=mode, sigma_val=sig_val,
                 )
             return base_out
 
@@ -4065,13 +4325,372 @@ class MiniMaxH3LayoutGuidance(io.ComfyNode):
             "MiniMaxH3_bypass_lora_gate",
             _h3_bypass_gate_wrapper,
         )
+        m.model_options.setdefault("transformer_options", {})["_h3_layout_guidance_band"] = (s_lo, s_hi)
         m.set_model_sampler_post_cfg_function(_post_cfg)
         return io.NodeOutput(m)
+
+
+class MiniMaxH3RefPrune(io.ComfyNode):
+    """Training-free 3D-RoPE-preserving reference token pruner for heavy multi-ref Pass-1 runs."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3RefPrune",
+            display_name="MiniMax H3 Ref Token Prune (3D-RoPE Safe)",
+            category=CATEGORY,
+            description=(
+                "Prunes redundant static background tokens from MiniMax H3 video and image references while keeping "
+                "100% exact 3D RoPE coordinates, anchor keyframes, and high-motion/foreground detail. Zero extra LoRAs "
+                "or weights required; works with DopeRef, Pika-Flex, character LoRAs, and Sol-Attn/Spark-Attn."
+            ),
+            inputs=[
+                io.Conditioning.Input("conditioning"),
+                io.Float.Input(
+                    "video_ref_keep_ratio",
+                    default=0.45,
+                    min=0.15,
+                    max=1.0,
+                    step=0.05,
+                    tooltip="Fraction of reference video tokens to keep on intermediate frames (frame 0 & last frame always stay 100% dense). 0.45 drops 55% of static background tokens.",
+                ),
+                io.Int.Input(
+                    "video_anchor_stride",
+                    default=0,
+                    min=0,
+                    max=32,
+                    step=1,
+                    tooltip="Optional extra full-density anchor frame every N latent frames (0 = only first & last frame 100% dense; 8 = also keep every 8th latent frame dense).",
+                ),
+                io.Float.Input(
+                    "image_ref_keep_ratio",
+                    default=0.70,
+                    min=0.30,
+                    max=1.0,
+                    step=0.05,
+                    tooltip="Fraction of reference image tokens to keep when total image-ref tokens >= image_prune_min_tokens (1.0 = untouched; 0.70 drops flat margins on 4-9 ref stacks).",
+                ),
+                io.Int.Input(
+                    "image_prune_min_tokens",
+                    default=1500,
+                    min=0,
+                    max=65536,
+                    step=256,
+                    tooltip="Only prune reference images when combined image-ref tokens exceed this threshold (leaves 1-3 standard 480p refs 100% intact).",
+                ),
+                io.Float.Input(
+                    "stage1b_drop_video_ref_sigma",
+                    default=0.0,
+                    min=0.0,
+                    max=0.85,
+                    step=0.05,
+                    tooltip="Optional late-step drop of heavy reference videos once sigma <= this value (e.g. 0.58 drops video refs on the final 2 Pika texture steps while keeping 100% of image refs; 0 = off).",
+                ),
+            ],
+            outputs=[io.Conditioning.Output(display_name="conditioning")],
+        )
+
+    @staticmethod
+    def _prune_video_latent(z, keep_ratio, anchor_stride):
+        _, c, t, h, w = z.shape
+        hp, wp = (h + 1) // 2, (w + 1) // 2
+        if hp * 2 != h or wp * 2 != w:
+            z = F.pad(z, (0, wp * 2 - w, 0, hp * 2 - h))
+        zf = z[0].float().view(c, t, hp, 2, wp, 2).permute(1, 2, 4, 0, 3, 5).reshape(t, hp, wp, c * 4)
+        n_per_t = hp * wp
+        mask = torch.zeros((t, n_per_t), dtype=torch.bool)
+        if t <= 2 or keep_ratio >= 0.999:
+            mask[:] = True
+            return mask.reshape(-1)
+
+        anchors = {0, t - 1}
+        if anchor_stride > 0:
+            for i in range(anchor_stride, t - 1, anchor_stride):
+                anchors.add(i)
+        for i in anchors:
+            mask[i] = True
+
+        spatial_in = zf.permute(0, 3, 1, 2)
+        local_avg = F.avg_pool2d(spatial_in, kernel_size=3, stride=1, padding=1)
+        s_energy = (spatial_in - local_avg).norm(dim=1).reshape(t, n_per_t)
+
+        m_energy = torch.zeros((t, n_per_t), dtype=torch.float32)
+        m_energy[1:] = (zf[1:] - zf[:-1]).norm(dim=-1).reshape(t - 1, n_per_t)
+
+        k_keep = max(1, min(n_per_t, int(round(n_per_t * keep_ratio))))
+        for i in range(1, t - 1):
+            if i in anchors:
+                continue
+            me = m_energy[i]
+            se = s_energy[i]
+            me = (me - me.min()) / (me.max() - me.min() + 1e-6)
+            se = (se - se.min()) / (se.max() - se.min() + 1e-6)
+            score = 0.65 * me + 0.35 * se
+            topk_idx = torch.topk(score, k=k_keep, largest=True, sorted=False).indices
+            mask[i, topk_idx] = True
+        return mask.reshape(-1)
+
+    @staticmethod
+    def _prune_image_latent(z, keep_ratio):
+        _, c, _, h, w = z.shape
+        hp, wp = (h + 1) // 2, (w + 1) // 2
+        if hp * 2 != h or wp * 2 != w:
+            z = F.pad(z, (0, wp * 2 - w, 0, hp * 2 - h))
+        zf = z[0, :, 0].float().view(c, hp, 2, wp, 2).permute(1, 3, 0, 2, 4).reshape(hp, wp, c * 4)
+        n = hp * wp
+        if keep_ratio >= 0.999 or n <= 16:
+            return torch.ones(n, dtype=torch.bool)
+        border = torch.cat([zf[0, :], zf[-1, :], zf[:, 0], zf[:, -1]], dim=0)
+        bg_med = border.median(dim=0).values
+        fg_dist = (zf - bg_med).norm(dim=-1).reshape(n)
+        sp_in = zf.permute(2, 0, 1).unsqueeze(0)
+        detail = (sp_in - F.avg_pool2d(sp_in, kernel_size=3, stride=1, padding=1)).norm(dim=1).reshape(n)
+        fg_n = (fg_dist - fg_dist.min()) / (fg_dist.max() - fg_dist.min() + 1e-6)
+        dt_n = (detail - detail.min()) / (detail.max() - detail.min() + 1e-6)
+        score = 0.55 * fg_n + 0.45 * dt_n
+        k_keep = max(16, min(n, int(round(n * keep_ratio))))
+        mask = torch.zeros(n, dtype=torch.bool)
+        mask[torch.topk(score, k=k_keep, largest=True, sorted=False).indices] = True
+        return mask
+
+    @classmethod
+    def execute(
+        cls,
+        conditioning,
+        video_ref_keep_ratio=0.45,
+        video_anchor_stride=0,
+        image_ref_keep_ratio=0.70,
+        image_prune_min_tokens=1500,
+        stage1b_drop_video_ref_sigma=0.0,
+    ):
+        _install_h3_ref_prune_patch()
+        out = []
+        total_before = 0
+        total_after = 0
+        for t_emb, meta in conditioning:
+            new_meta = dict(meta)
+            refs = meta.get("minimax_refs")
+            if refs:
+                img_tok_total = sum(
+                    (int(r["latent_h"]) // 2) * (int(r["latent_w"]) // 2)
+                    for r in refs if isinstance(r, dict) and r.get("kind") == "image"
+                )
+                do_img_prune = (float(image_ref_keep_ratio) < 0.999) and (img_tok_total >= int(image_prune_min_tokens))
+                new_refs = []
+                for r in refs:
+                    if not isinstance(r, dict):
+                        new_refs.append(r)
+                        continue
+                    nr = dict(r)
+                    kind = nr.get("kind")
+                    z = nr.get("latent")
+                    if kind in ("video", "video_audio") and torch.is_tensor(z):
+                        full_n = int(nr["latent_t"]) * (int(nr["latent_h"]) // 2) * (int(nr["latent_w"]) // 2)
+                        total_before += full_n
+                        if float(video_ref_keep_ratio) < 0.999:
+                            km = cls._prune_video_latent(z, float(video_ref_keep_ratio), int(video_anchor_stride))
+                            nr["keep_mask"] = km
+                            total_after += int(km.sum().item())
+                        else:
+                            nr.pop("keep_mask", None)
+                            total_after += full_n
+                        if float(stage1b_drop_video_ref_sigma) > 0.0:
+                            nr["ref_drop_sigma"] = float(stage1b_drop_video_ref_sigma)
+                    elif kind == "image" and torch.is_tensor(z):
+                        full_n = (int(nr["latent_h"]) // 2) * (int(nr["latent_w"]) // 2)
+                        total_before += full_n
+                        if do_img_prune:
+                            km = cls._prune_image_latent(z, float(image_ref_keep_ratio))
+                            nr["keep_mask"] = km
+                            total_after += int(km.sum().item())
+                        else:
+                            nr.pop("keep_mask", None)
+                            total_after += full_n
+                    new_refs.append(nr)
+                new_meta["minimax_refs"] = new_refs
+            out.append([t_emb, new_meta])
+        if total_before > 0:
+            pct = 100.0 * (1.0 - float(total_after) / float(total_before))
+            logging.info(
+                "[MiniMaxH3RefPrune] Visual ref tokens: %d -> %d (-%.1f%%)%s.",
+                total_before,
+                total_after,
+                pct,
+                f", video ref drop<=sigma {stage1b_drop_video_ref_sigma:.2f}" if stage1b_drop_video_ref_sigma > 0 else "",
+            )
+        return io.NodeOutput(out)
+
+
+class MiniMaxH3SelfLiftPrep(io.ComfyNode):
+    """Prepares a low-resolution AV latent & keyframe-aligned conditioning for Pass-1 Self-Lift (0s extra Qwen encode)."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3SelfLiftPrep",
+            display_name="MiniMax H3 Self-Lift Prep (Low-Res Stage 1A)",
+            category=CATEGORY,
+            description=(
+                "Builds a reduced-resolution empty AV latent (e.g. 0.67x -> 576x320) and spatially resizes any "
+                "I2V/FL2V keyframe latents while reusing the exact Qwen3-VL conditioning (0s extra text/ref encode)."
+            ),
+            inputs=[
+                io.Conditioning.Input("conditioning"),
+                io.Latent.Input("target_latent"),
+                io.Float.Input(
+                    "lift_scale",
+                    default=0.67,
+                    min=0.45,
+                    max=0.90,
+                    step=0.01,
+                    tooltip="Spatial scale for the early high-sigma layout steps (0.67 = ~2.2x fewer video tokens, e.g. 832x480 -> 576x320).",
+                ),
+            ],
+            outputs=[
+                io.Conditioning.Output(display_name="low_res_conditioning"),
+                io.Latent.Output(display_name="low_res_latent"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, conditioning, target_latent, lift_scale=0.67):
+        samples = target_latent["samples"]
+        if isinstance(samples, NestedTensor):
+            streams = list(samples.unbind())
+            vid, aud = streams[0], streams[1]
+        else:
+            vid, aud = samples, None
+        b, c, t, h, w = vid.shape
+        h_lo = max(4, int(round(h * float(lift_scale) / 2.0)) * 2)
+        w_lo = max(4, int(round(w * float(lift_scale) / 2.0)) * 2)
+        vid_lo = torch.zeros((b, c, t, h_lo, w_lo), dtype=vid.dtype, device=vid.device)
+        if aud is not None:
+            out_samples = NestedTensor((vid_lo, aud.clone()))
+        else:
+            out_samples = vid_lo
+
+        out_cond = []
+        for t_emb, meta in conditioning:
+            new_meta = dict(meta)
+            kfs = meta.get("minimax_keyframes")
+            if kfs:
+                new_kfs = []
+                for kf in kfs:
+                    nkf = dict(kf)
+                    kz = nkf.get("latent")
+                    if torch.is_tensor(kz) and kz.ndim == 5 and (kz.shape[-2] != h_lo or kz.shape[-1] != w_lo):
+                        kb, kc, kt, kh, kw = kz.shape
+                        k2d = kz.permute(0, 2, 1, 3, 4).reshape(kb * kt, kc, kh, kw).float()
+                        k_rs = F.interpolate(k2d, size=(h_lo, w_lo), mode="bicubic", align_corners=False, antialias=True)
+                        nkf["latent"] = k_rs.reshape(kb, kt, kc, h_lo, w_lo).permute(0, 2, 1, 3, 4).to(dtype=kz.dtype)
+                    new_kfs.append(nkf)
+                new_meta["minimax_keyframes"] = new_kfs
+            out_cond.append([t_emb, new_meta])
+        logging.info(
+            "[MiniMaxH3SelfLiftPrep] Stage 1A-Low latent: %dx%d -> %dx%d (%.2fx video tokens).",
+            w * 16, h * 16, w_lo * 16, h_lo * 16, float(h * w) / float(h_lo * w_lo),
+        )
+        return io.NodeOutput(out_cond, {"samples": out_samples})
+
+
+class MiniMaxH3SelfLift(io.ComfyNode):
+    """Variance-preserving Flow-Matching spatial lift from Stage 1A-Low to full Pass-1 resolution (audio untouched)."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3SelfLift",
+            display_name="MiniMax H3 Self-Lift (Mid-Pass Upsample)",
+            category=CATEGORY,
+            description=(
+                "Spatially lifts the Stage 1A-Low video state to target resolution at lift_sigma using exact "
+                "flow-matching noise recalibration (preserving low-frequency residual structure + unit-variance "
+                "high-frequency innovation) while carrying the audio stream through bit-identically. Feed into "
+                "Stage 1A-High with DisableNoise."
+            ),
+            inputs=[
+                io.Latent.Input("noisy_latent"),
+                io.Latent.Input("denoised_latent"),
+                io.Latent.Input("target_latent"),
+                io.Float.Input(
+                    "lift_sigma",
+                    default=0.923077,
+                    min=0.05,
+                    max=0.995,
+                    step=0.001,
+                    tooltip="Exact handoff sigma where Stage 1A-Low ended and Stage 1A-High begins.",
+                ),
+                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Float.Input(
+                    "noise_corr",
+                    default=0.35,
+                    min=0.0,
+                    max=0.85,
+                    step=0.05,
+                    tooltip="Low-frequency noise correlation carried from Stage 1A-Low (0.0 = pure fresh Gaussian noise; 0.35 = balanced consistency + crisp texture).",
+                ),
+                io.Combo.Input("upscale_method", options=["bicubic", "bilinear"], default="bicubic"),
+            ],
+            outputs=[io.Latent.Output(display_name="lifted_latent")],
+        )
+
+    @classmethod
+    def execute(cls, noisy_latent, denoised_latent, target_latent, lift_sigma=0.923077, seed=42, noise_corr=0.35, upscale_method="bicubic"):
+        ns = noisy_latent["samples"]
+        ds = denoised_latent["samples"]
+        ts = target_latent["samples"]
+
+        if isinstance(ns, NestedTensor):
+            n_vid, n_aud = ns.unbind()[0], ns.unbind()[1]
+        else:
+            n_vid, n_aud = ns, None
+        d_vid = ds.unbind()[0] if isinstance(ds, NestedTensor) else ds
+        t_vid = ts.unbind()[0] if isinstance(ts, NestedTensor) else ts
+
+        b, c, t, h_hi, w_hi = t_vid.shape
+        _, _, _, h_lo, w_lo = d_vid.shape
+        sig = float(lift_sigma)
+        one_m_sig = max(1e-5, 1.0 - sig)
+
+        x0_lo = d_vid.float()
+        x0_2d = x0_lo.permute(0, 2, 1, 3, 4).reshape(b * t, c, h_lo, w_lo)
+        if upscale_method == "bicubic":
+            x0_hi_2d = F.interpolate(x0_2d, size=(h_hi, w_hi), mode="bicubic", align_corners=False, antialias=True)
+        else:
+            x0_hi_2d = F.interpolate(x0_2d, size=(h_hi, w_hi), mode="bilinear", align_corners=False)
+        x0_hi = x0_hi_2d.reshape(b, t, c, h_hi, w_hi).permute(0, 2, 1, 3, 4)
+
+        z_lo = n_vid.float() * one_m_sig
+        eps_lo = (z_lo - one_m_sig * x0_lo) / max(1e-5, sig)
+
+        gen = torch.Generator("cpu").manual_seed((int(seed) + 104729) & 0x7FFFFFFFFFFFFFFF)
+        eps_fresh = torch.randn((b, c, t, h_hi, w_hi), generator=gen, dtype=torch.float32).to(x0_hi.device)
+
+        corr = float(noise_corr)
+        if corr > 1e-4:
+            e_lo_2d = eps_lo.permute(0, 2, 1, 3, 4).reshape(b * t, c, h_lo, w_lo)
+            e_up_2d = F.interpolate(e_lo_2d, size=(h_hi, w_hi), mode="bilinear", align_corners=False)
+            e_up = e_up_2d.reshape(b, t, c, h_hi, w_hi).permute(0, 2, 1, 3, 4)
+            e_up = (e_up - e_up.mean(dim=(2, 3, 4), keepdim=True)) / e_up.std(dim=(2, 3, 4), keepdim=True).clamp(min=1e-4)
+            eps_hi = corr * e_up + math.sqrt(max(0.0, 1.0 - corr * corr)) * eps_fresh
+        else:
+            eps_hi = eps_fresh
+
+        z_hi = one_m_sig * x0_hi + sig * eps_hi
+        v_out = (z_hi / one_m_sig).to(dtype=n_vid.dtype)
+        out_samples = NestedTensor((v_out, n_aud.clone())) if n_aud is not None else v_out
+        _H3_LAST_PASS1_AREA[0] = int(h_hi) * int(w_hi)
+        logging.info(
+            "[MiniMaxH3SelfLift] Lifted video %dx%d -> %dx%d at sigma=%.4f (noise_corr=%.2f, audio untouched).",
+            w_lo * 16, h_lo * 16, w_hi * 16, h_hi * 16, sig, corr,
+        )
+        return io.NodeOutput({"samples": out_samples})
 
 
 class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
         _install_fast_bypass_lora_patch()
+        _install_h3_ref_prune_patch()
         return [
             MiniMaxH3TemporalUpscaler,
             MiniMaxH3CropMotionWindow,
@@ -4084,6 +4703,9 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3ICUpscaleCondition,
             MiniMaxH3TaoMateUpsamplerLoader,
             MiniMaxH3LayoutGuidance,
+            MiniMaxH3RefPrune,
+            MiniMaxH3SelfLiftPrep,
+            MiniMaxH3SelfLift,
         ]
 
 

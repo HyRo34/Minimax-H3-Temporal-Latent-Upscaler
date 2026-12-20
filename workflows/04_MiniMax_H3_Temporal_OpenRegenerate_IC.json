@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -136,12 +136,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "04 \u2014 Temporal + OpenRegenerate-IC Guide",
+      "title": "04 — Temporal + OpenRegenerate-IC Guide",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 04 \u2014 MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4\u20131.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 \u00d7 1088` (optionally Pass 1 to `864 \u00d7 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) \u2014 `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
+        "# 04 — MiniMax H3 Temporal Upscaler + OpenRegenerate-IC (Native Pass 3)\n\nCombines **V2 Adaptive 4x Temporal De-Smear** with **NVIDIA Open-H3-Regenerate-2K-IC** using **native ComfyUI core nodes** for Pass 3.\n\n### Speed & Quality Upgrades\n- **100% Preserves Pass-2 Temporal De-Smearing**: Runs Pass-3 IC directly on the dilated Pass-2 timeline so fast motion (weapons, hands, spins) stays de-smeared at `768p` and `1080p`.\n- **Natural Film-Tone IC Defaults (Zero Over-Baking)**: `IC LoRA = 0.70`, `ManualSigmas = 0.72, 0.36, 0.0`, and `0.0` extra sharpening (`latent_sharpen = 0.0`, `post_sharpen = 0.0`) eliminate waxy speculars and text halos while gaining `+1.4–1.5 dB` fidelity over `1.0` / `0.835` + stacked sharpening.\n- **In-Place `addmm_` Bypass LoRA + Fast Final Step**: Eliminates `3+ GB` of temporary VRAM churn (`-10%` free speedup) and drops only IC ref tokens on Step 2 (`-39%` final step, zero color shift).\n- **10s+ & `1080p` Safe on 8 GB VRAM**: Uses `text_and_audio` Spark `8%`, `ov_t = 2` (`5f`) time-synced `MiniMaxH3ContextWindows`, and `1080p`-safe `Sol-H3-VAE` chunking.\n- **1080p Mode**: Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (optionally Pass 1 to `864 × 480` for sharpest `1080p`).\n- **Required LoRA**: Place `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` in `ComfyUI/models/loras/minimax_h3/`.\n- **Multi-Bypass LoRAs (`3B`)**: Stack up to 4 LoRAs in one node with **per-LoRA pass selection** (`pass1_only` for Singularity, `all_passes` for Anime/Style, `pass3_only` for Detailers) — `0s` reload on INT8 ConvRot and 1-click toggleable from the Control Panel."
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -1024,103 +1024,11 @@
       "mode": 0,
       "inputs": [
         {
-          "localized_name": "clip",
           "name": "clip",
           "type": "CLIP",
           "link": 20
         },
         {
-          "localized_name": "vae",
-          "name": "vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 22
-        },
-        {
-          "localized_name": "audio_vae",
-          "name": "audio_vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 24
-        },
-        {
-          "label": "ref_image_0",
-          "localized_name": "ref_image_0",
-          "name": "ref_images.ref_image_0",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 15
-        },
-        {
-          "label": "ref_image_1",
-          "localized_name": "ref_image_1",
-          "name": "ref_images.ref_image_1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 16
-        },
-        {
-          "label": "ref_image_2",
-          "localized_name": "ref_image_2",
-          "name": "ref_images.ref_image_2",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": 17
-        },
-        {
-          "label": "ref_video_0",
-          "localized_name": "ref_video_0",
-          "name": "ref_videos.ref_video_0",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "label": "ref_video_audio_0",
-          "localized_name": "ref_video_audio_0",
-          "name": "ref_video_audios.ref_video_audio_0",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_video_audio_1",
-          "name": "ref_video_audios.ref_video_audio_1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_video_audio_2",
-          "name": "ref_video_audios.ref_video_audio_2",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "label": "ref_audio_0",
-          "localized_name": "ref_audio_0",
-          "name": "ref_audios.ref_audio_0",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": 18
-        },
-        {
-          "localized_name": "ref_audio_1",
-          "name": "ref_audios.ref_audio_1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "ref_audio_2",
-          "name": "ref_audios.ref_audio_2",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "localized_name": "prompt",
           "name": "prompt",
           "type": "STRING",
           "widget": {
@@ -1129,7 +1037,6 @@
           "link": 5
         },
         {
-          "localized_name": "width",
           "name": "width",
           "type": "INT",
           "widget": {
@@ -1138,7 +1045,6 @@
           "link": 8
         },
         {
-          "localized_name": "height",
           "name": "height",
           "type": "INT",
           "widget": {
@@ -1147,7 +1053,6 @@
           "link": 9
         },
         {
-          "localized_name": "length",
           "name": "length",
           "type": "INT",
           "widget": {
@@ -1156,12 +1061,101 @@
           "link": 12
         },
         {
-          "localized_name": "ref_image_size",
-          "name": "ref_image_size",
-          "type": "COMBO",
-          "widget": {
-            "name": "ref_image_size"
-          },
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 22
+        },
+        {
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 24
+        },
+        {
+          "name": "ref_images",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_image_0",
+          "name": "ref_images.ref_image_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 15
+        },
+        {
+          "label": "ref_image_1",
+          "name": "ref_images.ref_image_1",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 16
+        },
+        {
+          "label": "ref_image_2",
+          "name": "ref_images.ref_image_2",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": 17
+        },
+        {
+          "name": "ref_images.ref_image_3",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_videos",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_video_0",
+          "name": "ref_videos.ref_video_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_videos.ref_video_1",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_video_audio_0",
+          "name": "ref_video_audios.ref_video_audio_0",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "ref_video_audios.ref_video_audio_1",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "ref_audios",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "label": "ref_audio_0",
+          "name": "ref_audios.ref_audio_0",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 18
+        },
+        {
+          "name": "ref_audios.ref_audio_1",
+          "shape": 7,
+          "type": "AUDIO",
           "link": null
         }
       ],
@@ -1495,6 +1489,14 @@
             "name": "auto_oom_guard"
           },
           "link": null
+        },
+        {
+          "name": "sparse_start_percent",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sparse_start_percent"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1523,7 +1525,8 @@
         "balanced",
         true,
         "39-42, 49",
-        true
+        true,
+        0.25
       ]
     },
     {
@@ -1831,6 +1834,14 @@
             "name": "s_noise"
           },
           "link": null
+        },
+        {
+          "name": "renoise_min_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "renoise_min_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1849,7 +1860,8 @@
         "Node name for S&R": "MiniMaxH3DMADReNoiseSampler"
       },
       "widgets_values": [
-        1.0
+        1.0,
+        0.0
       ]
     },
     {
@@ -2036,7 +2048,7 @@
         0.0,
         ""
       ],
-      "title": "Pass 2 \u2014 Adaptive 4x Temporal Upscaler",
+      "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
       "bgcolor": "#3f5159"
     },
@@ -2814,7 +2826,7 @@
       "title": "8 GB OOM Protection & Tips",
       "properties": {},
       "widgets_values": [
-        "### Automatic 8 GB VRAM & IC Protection\n\n- **Single-pass up to `64K` IC tokens** (`~160f` dilated at `1344\u00d7768`) with zero window seams.\n- **10s+ & `1080p` clips**: Automatically engages time-synced `MiniMaxH3ContextWindows` (`54K` window budget), slicing BOTH the upscaled target and the IC reference video in lockstep with zero audio drift.\n- **Auto IC Spark-Attn**: Automatically switches to `text_and_audio` + Spark `8%` during Pass 3 IC (faster & `+0.5 dB` higher adherence) while keeping Pass-1 Ref2V at `exact_kv_and_rows`."
+        "### Automatic 8 GB VRAM & IC Protection\n\n- **Single-pass up to `56K–60K` IC tokens** on 8 GB GPUs with proactive unloading of finished auxiliary models before Pass 3.\n- **10s+ & `1080p` clips**: Automatically engages time-synced `MiniMaxH3ContextWindows` (`52K–56K` window budget, `ov=2t`), slicing BOTH the upscaled target and the IC reference video in lockstep with zero audio drift.\n- **Auto IC Spark-Attn**: Automatically switches to `text_and_audio` + Spark `8%` during Pass 3 IC (faster & `+0.5 dB` higher adherence) while keeping Pass-1 Ref2V at `exact_kv_and_rows`."
       ]
     },
     {
@@ -2909,7 +2921,7 @@
           ]
         }
       ],
-      "title": "Pass 3 \u2014 Native 3D Latent Upscale (768p / 1080p)",
+      "title": "Pass 3 — Native 3D Latent Upscale (768p / 1080p)",
       "properties": {
         "Node name for S&R": "MiniMaxH3LatentUpscaleWithModel"
       },
@@ -3304,7 +3316,7 @@
       "title": "OpenRegenerate-IC Presets",
       "properties": {},
       "widgets_values": [
-        "**OpenRegenerate-IC Presets:**\n- **Natural 2-step (default):** `0.72, 0.36, 0.0` + IC LoRA `0.70` + `0.0` sharpen (natural skin, zero halos, `+1.4 dB` adherence)\n- **Stronger 2-step regen:** `0.834942, 0.468753, 0.0` + IC LoRA `0.75\u20130.85`\n- **3-step (`up3`):** `0.834942, 0.696852, 0.468753, 0.0`\n- **1080p:** Set `MiniMaxH3LatentUpscaleWithModel` to `1920 \u00d7 1088` (and optionally Pass 1 to `864 \u00d7 480`)."
+        "**OpenRegenerate-IC Presets:**\n- **Natural 2-step (default):** `0.72, 0.36, 0.0` + IC LoRA `0.70` + `0.0` sharpen (natural skin, zero halos, `+1.4 dB` adherence)\n- **Stronger 2-step regen:** `0.834942, 0.468753, 0.0` + IC LoRA `0.75–0.85`\n- **3-step (`up3`):** `0.834942, 0.696852, 0.468753, 0.0`\n- **1080p:** Set `MiniMaxH3LatentUpscaleWithModel` to `1920 × 1088` (and optionally Pass 1 to `864 × 480`)."
       ]
     },
     {
@@ -3422,6 +3434,22 @@
             "name": "passes_4"
           },
           "link": null
+        },
+        {
+          "name": "exclude_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "exclude_audio"
+          },
+          "link": null
+        },
+        {
+          "name": "split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -3437,7 +3465,7 @@
           ]
         }
       ],
-      "title": "Multi-Bypass LoRA Stack (4 Slots \u00b7 Per-Pass)",
+      "title": "Multi-Bypass LoRA Stack (4 Slots · Per-Pass)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -3454,7 +3482,8 @@
         "none",
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
-        true
+        true,
+        0.85
       ]
     }
   ],
@@ -3496,7 +3525,7 @@
       5,
       0,
       19,
-      13,
+      1,
       "STRING"
     ],
     [
@@ -3520,7 +3549,7 @@
       6,
       0,
       19,
-      14,
+      2,
       "INT"
     ],
     [
@@ -3528,7 +3557,7 @@
       6,
       1,
       19,
-      15,
+      3,
       "INT"
     ],
     [
@@ -3552,7 +3581,7 @@
       8,
       1,
       19,
-      16,
+      4,
       "INT"
     ],
     [
@@ -3576,7 +3605,7 @@
       9,
       0,
       19,
-      3,
+      8,
       "IMAGE"
     ],
     [
@@ -3584,7 +3613,7 @@
       10,
       0,
       19,
-      4,
+      9,
       "IMAGE"
     ],
     [
@@ -3592,7 +3621,7 @@
       11,
       0,
       19,
-      5,
+      10,
       "IMAGE"
     ],
     [
@@ -3600,7 +3629,7 @@
       12,
       0,
       19,
-      10,
+      19,
       "AUDIO"
     ],
     [
@@ -3632,7 +3661,7 @@
       14,
       0,
       19,
-      1,
+      5,
       "VAE"
     ],
     [
@@ -3648,7 +3677,7 @@
       15,
       0,
       19,
-      2,
+      6,
       "VAE"
     ],
     [
@@ -4249,7 +4278,7 @@
     },
     {
       "id": 17,
-      "title": "3B. Bypass LoRAs (Optional \u2014 Multi-LoRA Stack)",
+      "title": "3B. Bypass LoRAs (Optional — Multi-LoRA Stack)",
       "bounding": [
         2195,
         1026,
@@ -4262,7 +4291,7 @@
     },
     {
       "id": 11,
-      "title": "4. Pass 1 \u2014 Base Generation (384p)",
+      "title": "4. Pass 1 — Base Generation (384p)",
       "bounding": [
         2805,
         0,
@@ -4275,7 +4304,7 @@
     },
     {
       "id": 12,
-      "title": "5. Pass 2 \u2014 384p Adaptive 4x De-Smear",
+      "title": "5. Pass 2 — 384p Adaptive 4x De-Smear",
       "bounding": [
         3395,
         0,
@@ -4288,7 +4317,7 @@
     },
     {
       "id": 13,
-      "title": "6. Pass 3 \u2014 OpenRegenerate-IC 768p/1080p (Native)",
+      "title": "6. Pass 3 — OpenRegenerate-IC 768p/1080p (Native)",
       "bounding": [
         4435,
         0,
