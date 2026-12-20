@@ -686,6 +686,14 @@
             "name": "auto_oom_guard"
           },
           "link": null
+        },
+        {
+          "name": "sparse_start_percent",
+          "type": "FLOAT",
+          "widget": {
+            "name": "sparse_start_percent"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -717,7 +725,8 @@
         "balanced",
         true,
         "39-42, 49",
-        true
+        true,
+        0.25
       ]
     },
     {
@@ -1847,6 +1856,14 @@
             "name": "s_noise"
           },
           "link": null
+        },
+        {
+          "name": "renoise_min_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "renoise_min_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1865,7 +1882,8 @@
         "Node name for S&R": "MiniMaxH3DMADReNoiseSampler"
       },
       "widgets_values": [
-        1.0
+        1.0,
+        0.0
       ]
     },
     {
