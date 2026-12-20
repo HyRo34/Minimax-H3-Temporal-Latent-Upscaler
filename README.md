@@ -89,12 +89,15 @@ All five workflows live in [`workflows/`](workflows/) with spacious, color-coded
    ComfyUI/models/latent_upscale_models/
    ```
 4. *(Recommended fast VAE)* Place `minimax_h3_sol_vae_int8_convrot.safetensors` (`Sol-H3-VAE`, native in ComfyUI v0.48+) in `ComfyUI/models/vae/` — or switch `VAELoader` to `minimax_h3_video_vae_fp8mix.safetensors`.
-5. *(Workflow LoRAs)* Place in `ComfyUI/models/loras/minimax_h3/` *(cross-platform path lookup also matches `models/loras/` directly on Windows/Linux/macOS)*:
+5. *(Diffusion Models)* Place in `ComfyUI/models/diffusion_models/`:
+   - `Minimax-H3-Hybrid-DMAD-PDMD_int8.safetensors` ([OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD](https://huggingface.co/OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD)) — used in workflows `01`–`04`.
+   - `minimax_h3_hybrid_fl2va_ref2va_DopeRef_pruned_int8_convrot.safetensors` ([CCP6/DopeRef](https://huggingface.co/CCP6/DopeRef)) — used in workflow `05`.
+6. *(Workflow LoRAs)* Place in `ComfyUI/models/loras/minimax_h3/` *(cross-platform path lookup also matches `models/loras/` directly on Windows/Linux/macOS)*:
    - `minimax_h3_4step_lora_flashgen_v1.0_768p_fl2va_pruned_avg_rank_13_bf16.safetensors` — required for `05_MiniMax_H3_Experimental.json` Pass 1 + Pass 2 (`0.95`, `flashgen_5step`).
    - `TaoMate-RefVSR-1550-raw-PCA-r16.safetensors` — required for `05_MiniMax_H3_Experimental.json` Pass 3 (`1.0`, `taomate_1step`).
    - `minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors` — optional crisp micro-detail boost for workflow `03` (`0.65–0.70`, `pass3_only` + `taomate_2step`).
    - `minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors` (converted from [Efficient-Large-Model/Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC)) — for workflow `04`.
-6. Restart ComfyUI and load one of the five workflows from `workflows/`.
+7. Restart ComfyUI and load one of the five workflows from `workflows/`.
 
 ---
 
@@ -143,6 +146,7 @@ This project builds on work from the MiniMax H3 and Banodoco open-source communi
 - **MATLOWAI** — [ComfyUI-MAINodes](https://github.com/matlowai/ComfyUI-MAINodes) (Motion Lab, De-RoPE concept, timeline & frame-hold recovery).
 - **silveroxides (S1LV3RC01N)** — [ComfyUI-UtilsCollection](https://github.com/silveroxides/ComfyUI-UtilsCollection), `convert_to_quant` (`int8_convrot`), DMAD Re-Noise & Sigma-Phase Diffusion Cache concepts.
 - **OliviaRossi** — [Minimax-H3-Hybrid-DMAD-PDMD](https://huggingface.co/OliviaRossi/Minimax-H3-Hybrid-DMAD-PDMD) hybrid distilled checkpoint used in the default workflows.
+- **CCP6** — [DopeRef](https://huggingface.co/CCP6/DopeRef) (`minimax_h3_hybrid_fl2va_ref2va_DopeRef_pruned_int8_convrot.safetensors`) hybrid FL2VA/Ref2VA checkpoint used in workflow `05`.
 - **Comfy-Org** — Native MiniMax H3 core integration, `comfy_aimdo` Dynamic VRAM, `comfy-kitchen`, `BlockSparseAttention` (`Spark-Attn` / `Sol-Attn`), `MiniMaxH3ContextWindows`, and `Sol-H3-VAE` packaging.
 - **Kijai**, **DeepBeepMeep**, **city96** (`ComfyUI-GGUF`), **rgthree** (`rgthree-comfy`), **Mamad8**, **ncrzy**, **Saganaki22**, **duckyshell**, **Alex240z**, and **NVIDIA** (`RTX Video Super Resolution`) for ecosystem nodes, VAEs, quantizations, and benchmarks.
 - **NVIDIA / NVlabs (`Efficient-Large-Model`)** & **slmonker** — [Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC) In-Context LoRA and ComfyUI conversion weights.

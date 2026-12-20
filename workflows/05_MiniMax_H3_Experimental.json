@@ -1079,7 +1079,7 @@
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "minimax_h3_DopeRef_pruned_wxa8_gptq_opt.safetensors",
+        "minimax_h3_hybrid_fl2va_ref2va_DopeRef_pruned_int8_convrot.safetensors",
         "default"
       ]
     },
