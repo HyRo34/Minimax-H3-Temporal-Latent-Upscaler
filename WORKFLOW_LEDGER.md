@@ -47,7 +47,7 @@ A single source of truth tracking every change made to workflows `01` through `0
 
 ---
 
-## `05_MiniMax_H3_Experimental.json` *(formerly `05_MiniMax_H3_Kling45_Dynamics.json`)*
+## `05_MiniMax_H3_Ultra_V2.json` *(formerly `05_MiniMax_H3_Experimental.json` / `05_MiniMax_H3_Kling45_Dynamics.json`)*
 
 | Date | Change | Why | Result / Lessons Learned |
 | --- | --- | --- | --- |
@@ -128,7 +128,7 @@ Watching every 3rd frame (`f000–f069`) revealed that **every** engine (`A1–A
 - **Root Cause**: `E2E_2_vidref_5s_768p` previously stalled/crashed in Pass 3 when `59,404` tokens slipped below the old `74,000` un-windowed 8 GB cap while `MiniMaxH3VideoVAE` (`1.9 GB`), `MiniMaxH3AudioVAE` (`576 MB`), and `MiniMaxH3LatentUpscaler` remained loaded.
 - **Fix**: Lowered 8 GB `full_ctx_budget` from `74K/78K` → **`56K/60K`** and `win_budget` from `68K/72K` → **`52K/56K`**, and added proactive unloading of `MiniMaxH3LatentUpscaler`, `MiniMaxH3AudioVAE`, `MiniMaxH3VideoVAE`, and `AutoencoderKL` + `soft_empty_cache()` whenever `is_refine and total_tok > dense_budget`.
 
-### Final End-to-End Verification Directly From `05_MiniMax_H3_Experimental.json` (`E2E_V3`)
+### Final End-to-End Verification Directly From `05_MiniMax_H3_Ultra_V2.json` (`E2E_V3`)
 
 | Run | Mode / Settings | Wall Time (Breakdown) | Resolution / Frames | Motion (`diff` / `frozen` / `mod4`) | Audio (`RMS` / `low/mid/hi`) | Honest 1:1 Visual Audit (Peak-Motion Crops + 30-Frame Grid) |
 | --- | --- | --- | --- | --- | --- | --- |

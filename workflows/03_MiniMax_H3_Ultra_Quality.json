@@ -1988,6 +1988,14 @@
           "widget": {
             "name": "hold_map_override"
           }
+        },
+        {
+          "name": "rf_steps",
+          "type": "COMBO",
+          "widget": {
+            "name": "rf_steps"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2039,14 +2047,15 @@
         "Node name for S&R": "MiniMaxH3TemporalUpscaler"
       },
       "widgets_values": [
-        "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
+        "minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors",
         "auto_adaptive_4x (1x/2x/3x/4x)",
         1.0,
         "auto",
         "",
         "auto",
         0.0,
-        ""
+        "",
+        "auto"
       ],
       "title": "Pass 2 — Adaptive 4x Temporal Upscaler",
       "color": "#2a363b",
@@ -2936,6 +2945,14 @@
           "type": "IMAGE",
           "shape": 7,
           "link": 88
+        },
+        {
+          "name": "rf_steps",
+          "type": "COMBO",
+          "widget": {
+            "name": "rf_steps"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2984,14 +3001,15 @@
         "Node name for S&R": "MiniMaxH3TemporalUpscaler"
       },
       "widgets_values": [
-        "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
+        "minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors",
         "off (spatial only)",
         2.0,
         "TaoMate-RefVSR-upsampler.safetensors",
         "",
         "auto",
         0.0,
-        ""
+        "",
+        "auto"
       ],
       "title": "Pass 3 — 2x Spatial Upscaler (+ True HD Keyframes)",
       "color": "#2a363b",

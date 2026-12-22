@@ -33,10 +33,11 @@ folder_paths.add_model_folder_path(TEMPORAL_MODELS, str(Path(folder_paths.models
 
 
 def _pick_default_temporal_checkpoint(models):
-    """Prefer the V2 4x desmear checkpoint, then V1, then newest desmear checkpoint, then stock v2."""
+    """Prefer the V3 4x desmear checkpoint, then V2, then V1, then newest desmear checkpoint, then stock v2."""
     if not models:
         return "none"
     for preferred in (
+        "minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors",
         "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors",
         "minimax_h3_temporal_upscaler_4x_desmear_v1_bf16.safetensors",
     ):
@@ -497,8 +498,22 @@ def _resolve_four_x_method(four_x_method, loaded_resizer=None, checkpoint_path=N
     return "cascaded_2x2"
 
 
+def _parse_rf_steps(rf_steps):
+    """Normalize node rf_steps combo values into None (auto) or an integer step count."""
+    if rf_steps is None:
+        return None
+    if isinstance(rf_steps, int):
+        return max(0, rf_steps)
+    raw = str(rf_steps).strip().lower()
+    if not raw or raw == "auto":
+        return None
+    if raw.startswith("0"):
+        return 0
+    return max(0, int(raw.split()[0]))
+
+
 def _block_initialize(source, latent, checkpoint_path, block_dilations, world_len,
-                      spatial_scale=1.0, target_hw=None, loaded_resizer=None, four_x_method="auto"):
+                      spatial_scale=1.0, target_hw=None, loaded_resizer=None, four_x_method="auto", rf_steps=None):
     from .temporal_checkpoint import expand_video, load_resizer
 
     count = source.shape[2]
@@ -535,17 +550,19 @@ def _block_initialize(source, latent, checkpoint_path, block_dilations, world_le
             uniform_by_dil[dil] = expand_video(
                 half, uniform_count, 2, checkpoint_path, device, _timeline,
                 spatial_scale=spatial_scale, target_hw=target_hw, loaded=loaded_resizer,
+                rf_steps=rf_steps,
             )
         elif dil == 4 and eff_four_x == "native_4x":
             uniform_by_dil[dil] = expand_video(
                 sub_src, uniform_count, 4, checkpoint_path, device, _timeline,
                 spatial_scale=spatial_scale, target_hw=target_hw, loaded=loaded_resizer,
-                t_embed_max=3.0,
+                t_embed_max=3.0, rf_steps=rf_steps,
             )
         else:
             uniform_by_dil[dil] = expand_video(
                 sub_src, uniform_count, dil, checkpoint_path, device, _timeline,
                 spatial_scale=spatial_scale, target_hw=target_hw, loaded=loaded_resizer,
+                rf_steps=rf_steps,
             )
         slice_offset_by_dil[dil] = tok_offset
 
@@ -639,7 +656,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     "checkpoint",
                     options=models or ["none"],
                     default=default_ckpt,
-                    tooltip="Temporal latent upscaler in models/h3_temporal_models/ (recommended: minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors).",
+                    tooltip="Temporal latent upscaler in models/h3_temporal_models/ (recommended: minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors).",
                 ),
                 io.Combo.Input(
                     "motion_mode",
@@ -677,7 +694,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     options=["auto", "native_4x", "cascaded_2x2"],
                     default="auto",
                     optional=True,
-                    tooltip="'auto' uses single-pass native_4x on V1/V2 native-4x checkpoints and cascaded_2x2 on legacy 2x/3x checkpoints.",
+                    tooltip="'auto' uses single-pass native_4x on V1/V2/V3 native-4x checkpoints and cascaded_2x2 on legacy 2x/3x checkpoints.",
                 ),
                 io.Float.Input(
                     "latent_sharpen",
@@ -719,6 +736,13 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     optional=True,
                     tooltip="Optional full-resolution Ref2V <Picture 3> to re-encode directly at Pass-3 HD resolution (requires vae).",
                 ),
+                io.Combo.Input(
+                    "rf_steps",
+                    options=["auto", "0 (deterministic)", "1", "2"],
+                    default="auto",
+                    optional=True,
+                    tooltip="Rectified-flow refinement steps for V3-B RF checkpoints ('auto' uses checkpoint metadata; ignored on deterministic stock/V1/V2/V3-A checkpoints).",
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="samples"),
@@ -733,7 +757,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
     @classmethod
     def _dilate_video_tensor(
         cls, vid, sub_holds, checkpoint_path, spatial_path, use_decoupled_spatial,
-        spatial_scale, target_hw, device, four_x_method, shared_resizer,
+        spatial_scale, target_hw, device, four_x_method, shared_resizer, rf_steps=None,
     ):
         """Dilate an auxiliary/guide video latent tensor onto sub_holds and target_hw using the same resizer."""
         from .temporal_checkpoint import expand_video, load_resizer
@@ -775,6 +799,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     g_res, _, _ = _block_initialize(
                         vid, g_out, checkpoint_path, g_block_dils, g_world_len,
                         spatial_scale=1.0, target_hw=None, loaded_resizer=None, four_x_method=four_x_method,
+                        rf_steps=rf_steps,
                     )
                 else:
                     if shared_resizer is None:
@@ -784,6 +809,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         spatial_scale=spatial_scale if g_needs_spatial else 1.0,
                         target_hw=target_hw if g_needs_spatial else None,
                         loaded_resizer=shared_resizer, four_x_method=four_x_method,
+                        rf_steps=rf_steps,
                     )
                 cur_vid = g_res.unbind()[0] if isinstance(g_res, NestedTensor) else g_res
             elif not g_needs_temporal:
@@ -813,7 +839,8 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
     def execute(cls, samples, conditioning, checkpoint, motion_mode="auto_adaptive_4x (1x/2x/3x/4x)",
                 spatial_scale=1.0, spatial_checkpoint="auto", manual_ranges="", four_x_method="auto",
                 latent_sharpen=0.0, vae=None, first_frame=None, last_frame=None,
-                guide_latent=None, hold_map_override="", ref_image_3=None):
+                guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto"):
+        parsed_rf_steps = _parse_rf_steps(rf_steps)
         video = _video(samples)
         src_audio = _audio(samples)
         world_len = (video.shape[2] - 2) // 5 * 17 + 5
@@ -961,7 +988,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
 
         if needs_temporal and checkpoint == "none":
             raise ValueError(
-                "No temporal upscaler checkpoint found. Place minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors "
+                "No temporal upscaler checkpoint found. Place minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors "
                 "in ComfyUI/models/h3_temporal_models/ and refresh."
             )
         if needs_spatial and checkpoint == "none" and spatial_path is None:
@@ -1002,6 +1029,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 output["samples"], base_video, eff_4x = _block_initialize(
                     video, output, checkpoint_path, block_dilations, world_len,
                     spatial_scale=1.0, target_hw=None, loaded_resizer=None, four_x_method=four_x_method,
+                    rf_steps=parsed_rf_steps,
                 )
             else:
                 shared_resizer = load_resizer(checkpoint_path, device)
@@ -1010,6 +1038,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     spatial_scale=spatial_scale if needs_spatial else 1.0,
                     target_hw=target_hw if needs_spatial else None,
                     loaded_resizer=shared_resizer, four_x_method=four_x_method,
+                    rf_steps=parsed_rf_steps,
                 )
             if 4 in block_dilations:
                 mode_str = "native single-pass 4x" if eff_4x == "native_4x" else "cascaded 2x2"
@@ -1140,6 +1169,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                             dil_kf, shared_resizer = cls._dilate_video_tensor(
                                 kf_latent, sub_h, checkpoint_path, spatial_path, use_decoupled_spatial,
                                 spatial_scale, target_hw if needs_spatial else None, device, four_x_method, shared_resizer,
+                                rf_steps=parsed_rf_steps,
                             )
                             upscaled_kf_cache[cache_key] = dil_kf
                         updated["latent"] = upscaled_kf_cache[cache_key]
