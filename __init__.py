@@ -1298,6 +1298,11 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                 io.Combo.Input(
                     "scheduler",
                     options=[
+                        "turbo_5step",
+                        "turbo_6step",
+                        "turbo_8step",
+                        "piflow_4step",
+                        "piflow_5step",
                         "flashgen_5step",
                         "flashgen_6step",
                         "flashgen_4step",
@@ -1315,6 +1320,8 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_1step_desmear",
                         "distilled_2step_polish",
                         "distilled_1step_polish",
+                        "turbo_1step_hd",
+                        "turbo_2step_hd",
                         "taomate_1step",
                         "taomate_2step",
                         "flashgen_1step_hd",
@@ -1371,16 +1378,41 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                     logging.info("[MiniMaxH3UpscaleSchedule] noise_mask is all zero -> skipping Pass 2 (0 steps).")
                     return io.NodeOutput(torch.empty((0,), dtype=torch.float32))
 
+        if scheduler in ("turbo_5step", "turbo_6step", "turbo_8step"):
+            steps_n = {"turbo_5step": 5, "turbo_6step": 6, "turbo_8step": 8}[scheduler]
+            ms = model.get_model_object("model_sampling")
+            tail = comfy_samplers.calculate_sigmas(ms, "simple", steps_n).cpu()
+            logging.info("[MiniMaxH3UpscaleSchedule] %s -> %d steps, tail=%s", scheduler, steps_n, [round(float(x), 4) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler in ("piflow_4step", "piflow_5step"):
+            steps_n = 4 if scheduler == "piflow_4step" else 5
+            ms = model.get_model_object("model_sampling")
+            shift = float(getattr(ms, "shift", 12.0) or 12.0)
+            # Official Pi-H3 1.5 DX grid: linear t from 0.96 down to 0.16, then 0.0
+            # At shift=12 (4-step): [0.99654, 0.96445, 0.89930, 0.69565, 0.0]
+            t_knots = torch.linspace(0.96, 0.16, steps_n, dtype=torch.float32)
+            t_raw = torch.cat([t_knots, torch.zeros(1, dtype=torch.float32)])
+            tail = shift * t_raw / (1.0 + (shift - 1.0) * t_raw)
+            logging.info("[MiniMaxH3UpscaleSchedule] %s (shift=%.1f) -> %d steps, tail=%s", scheduler, shift, steps_n, [round(float(x), 5) for x in tail])
+            return io.NodeOutput(tail)
+        if scheduler == "turbo_1step_hd":
+            tail = torch.tensor([0.72, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] turbo_1step_hd -> 1 step, tail=[0.72, 0.0]")
+            return io.NodeOutput(tail)
+        if scheduler == "turbo_2step_hd":
+            tail = torch.tensor([0.80, 0.632, 0.0], dtype=torch.float32)
+            logging.info("[MiniMaxH3UpscaleSchedule] turbo_2step_hd -> 2 steps, tail=[0.8, 0.632, 0.0]")
+            return io.NodeOutput(tail)
         if scheduler == "flashgen_5step":
-            tail = torch.tensor([1.0, 0.92, 0.78, 0.56, 0.28, 0.0], dtype=torch.float32)
+            tail = torch.tensor([1.0, 0.9770, 0.9385, 0.8608, 0.6614, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] flashgen_5step -> 5 steps, tail=%s", [round(float(x), 4) for x in tail])
             return io.NodeOutput(tail)
         if scheduler == "flashgen_6step":
-            tail = torch.tensor([1.0, 0.93, 0.82, 0.66, 0.46, 0.24, 0.0], dtype=torch.float32)
+            tail = torch.tensor([1.0, 0.9836, 0.9600, 0.9231, 0.8571, 0.6667, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] flashgen_6step -> 6 steps, tail=%s", [round(float(x), 4) for x in tail])
             return io.NodeOutput(tail)
         if scheduler == "flashgen_4step":
-            tail = torch.tensor([1.0, 0.90, 0.70, 0.38, 0.0], dtype=torch.float32)
+            tail = torch.tensor([1.0, 0.965517, 0.888889, 0.679245, 0.0], dtype=torch.float32)
             logging.info("[MiniMaxH3UpscaleSchedule] flashgen_4step -> 4 steps, tail=%s", [round(float(x), 4) for x in tail])
             return io.NodeOutput(tail)
         if scheduler == "dmad_6step":
@@ -2507,6 +2539,10 @@ def _estimate_active_bypass_lora_gb(model_patcher, pass_id, start_sigma):
         if aid in seen_adapters:
             continue
         seen_adapters.add(aid)
+        if isinstance(adapter, tuple) and len(adapter) == 2 and adapter[0] == "bias_diff":
+            if torch.is_tensor(adapter[1]):
+                total_bytes += int(adapter[1].numel()) * min(2, int(adapter[1].element_size()))
+            continue
         ws = getattr(adapter, "weights", None)
         if isinstance(ws, (list, tuple)):
             for w in ws:
@@ -2676,7 +2712,14 @@ class _MultiBypassForwardHook:
         prepared = []
         for idx in active_indices:
             adapter, strength, gate_mode, split_sigma = self.entries[idx]
-            if (
+            if isinstance(adapter, tuple) and len(adapter) == 2 and adapter[0] == "bias_diff":
+                diff_b = adapter[1]
+                scale = float(strength)
+                if abs(scale) < 1e-12:
+                    continue
+                diff_g = diff_b.to(device=device, dtype=dtype) if dtype is not None else diff_b.to(device=device)
+                prepared.append(["bias_diff", diff_g, scale, gate_mode, split_sigma])
+            elif (
                 isinstance(adapter, _lora_mod.LoRAAdapter)
                 and not mod_info["is_conv"]
                 and adapter.weights is not None
@@ -2755,6 +2798,17 @@ class _MultiBypassForwardHook:
                     step_w = _step_gate_weight(gm, entry[-1], pass_id, step_sigma)
                     if step_w <= 1e-4:
                         continue
+            if kind == "bias_diff":
+                diff_b, scale = entry[1], entry[2]
+                eff_scale = scale * step_w
+                if diff_b.dtype != base_out.dtype:
+                    diff_b = diff_b.to(dtype=base_out.dtype)
+                    entry[1] = diff_b
+                if not base_out.is_contiguous():
+                    base_out = base_out.contiguous()
+                    o2 = None
+                base_out.add_(diff_b, alpha=eff_scale)
+                continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
                 eff_scale = scale * step_w
@@ -2811,9 +2865,11 @@ def _append_bypass_lora_stack(model, loaded_specs):
     """
     m = model.clone()
     prev_stack = list(m.model_options.get("_h3_bypass_lora_stack", ()))
-    model_sd_keys = set(m.model.state_dict().keys())
+    model_sd = m.model.state_dict()
+    model_sd_keys = set(model_sd.keys())
     added_hooks = 0
     matched_keys = set()
+    skipped_shape_mismatch = 0
 
     for loaded, strength, gate_mode, split_sigma in loaded_specs:
         strength = float(strength)
@@ -2823,14 +2879,48 @@ def _append_bypass_lora_stack(model, loaded_specs):
         for key, patch_data in loaded.items():
             if isinstance(patch_data, _weight_adapter.WeightAdapterBase):
                 if key in model_sd_keys:
+                    base_w = model_sd.get(key)
+                    ws = getattr(patch_data, "weights", None)
+                    if (
+                        torch.is_tensor(base_w)
+                        and base_w.ndim == 2
+                        and isinstance(ws, (list, tuple))
+                        and len(ws) >= 2
+                        and torch.is_tensor(ws[0])
+                        and torch.is_tensor(ws[1])
+                        and ws[0].ndim == 2
+                        and ws[1].ndim == 2
+                        and (ws[0].shape[0] != base_w.shape[0] or ws[1].shape[1] != base_w.shape[1])
+                    ):
+                        skipped_shape_mismatch += 1
+                        continue
                     mod_key = key[:-7] if key.endswith(".weight") else key
                     prev_stack.append((mod_key, patch_data, strength, gate_mode, float(split_sigma)))
                     added_hooks += 1
                     matched_keys.add(key)
+            elif (
+                key.endswith(".bias")
+                and key in model_sd_keys
+                and isinstance(patch_data, tuple)
+                and len(patch_data) >= 2
+                and patch_data[0] == "diff"
+                and isinstance(patch_data[1], (tuple, list))
+                and len(patch_data[1]) >= 1
+                and torch.is_tensor(patch_data[1][0])
+            ):
+                mod_key = key[:-5]
+                prev_stack.append((mod_key, ("bias_diff", patch_data[1][0]), strength, gate_mode, float(split_sigma)))
+                added_hooks += 1
+                matched_keys.add(key)
             else:
                 regular_patches[key] = patch_data
         if regular_patches:
             matched_keys.update(m.add_patches(regular_patches, strength))
+    if skipped_shape_mismatch:
+        logging.warning(
+            "[MiniMaxH3MultiBypassLoRA] Skipped %d shape-mismatched LoRA tensor(s) (e.g. unpruned 2688-dim AdaLN LoRA on pruned 8-dim checkpoint).",
+            skipped_shape_mismatch,
+        )
 
     if not prev_stack:
         return m, matched_keys
@@ -3397,7 +3487,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 )
                         drop_dense = (
                             total_tok > dense_budget
-                            or (is_refine and total_tok >= max(8192, eff_min))
+                            or (vram_gb <= 10.5 and is_refine and total_tok >= max(20_000, eff_min))
                         )
                         if drop_dense and sparse_patch is not None and sparse_patch.dense_blocks:
                             saved_dense_blocks = sparse_patch.dense_blocks
@@ -3417,9 +3507,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             if getattr(sparse_patch, "sink_conditioning", "") != "text_and_audio":
                                 saved_sink_cond = sparse_patch.sink_conditioning
                                 sparse_patch.sink_conditioning = "text_and_audio"
-                            if is_refine and total_tok > dense_budget and getattr(sparse_patch, "topk_ratio", 0.0) > 0.08:
+                            if is_refine and total_tok > dense_budget and getattr(sparse_patch, "topk_ratio", 0.0) > 0.12:
                                 saved_topk_ratio = sparse_patch.topk_ratio
-                                sparse_patch.topk_ratio = 0.08
+                                sparse_patch.topk_ratio = 0.12
                         # On high-token 1-step Pass-3 spatial polish (no IC ref), spark 8% + exact_kv matches spark 12%
                         # while saving ~3-5s per clip.
                         elif (
@@ -3435,7 +3525,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             if ref_tok == 0 and getattr(sparse_patch, "sink_conditioning", "") in ("exact_kv_and_rows", "text_and_audio"):
                                 saved_sink_cond = sparse_patch.sink_conditioning
                                 sparse_patch.sink_conditioning = "exact_kv"
-                        if is_refine and total_tok > dense_budget:
+                        should_unload_aux = (not is_refine and vram_gb <= 16.5) or (is_refine and total_tok > dense_budget)
+                        if should_unload_aux:
                             try:
                                 cur_mp = guider.model_patcher
                                 unloaded_aux = []
@@ -3444,15 +3535,20 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     if lm.model is cur_mp or lm.model.is_clone(cur_mp):
                                         continue
                                     cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
-                                    if cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL"):
+                                    if cls_name == "MiniMaxH3":
+                                        continue
+                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL")
+                                    if is_te_or_aux:
                                         lm.model_unload()
                                         model_management.current_loaded_models.pop(idx_m)
-                                        unloaded_aux.append(cls_name)
+                                        unloaded_aux.append(cls_name or type(lm.model).__name__)
                                 if unloaded_aux:
+                                    stage_lbl = "Pass-3" if is_refine else "Pass-1"
                                     logging.info(
-                                        "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before Pass-3: %s.",
-                                        ", ".join(unloaded_aux),
+                                        "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before %s: %s.",
+                                        stage_lbl, ", ".join(unloaded_aux),
                                     )
+                                    gc.collect()
                                     model_management.soft_empty_cache()
                             except Exception:
                                 pass
