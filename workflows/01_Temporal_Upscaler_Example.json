@@ -20,12 +20,12 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "Start Here — Temporal Upscaler Example",
+      "title": "Start Here \u2014 Temporal Upscaler Example",
       "properties": {
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# 01 — Temporal Upscaler Example (Core Nodes Only)\n\nA minimal, zero-dependency showcase showing **how the temporal de-smear nodes work** (requires only ComfyUI v0.48+ and this node pack).\n\n### Flow (Left → Right)\n1. **Pass 1 (`672×384`)**: Generates base video + audio (`beta 12` + `balanced` spatial-patch cache = `9/12` steps).\n2. **Temporal Upscaler + Crop**: Detects smeared motion bursts (`1x/2x/3x/4x`) and crops just the active burst.\n3. **Pass 2 De-Smear + Merge**: Refines only the expanded burst in 2 steps and merges it back.\n4. **Temporal VAE Decode**: Recovers exact real-time 24 fps frames + untouched Pass-1 audio.\n\n*Want full T2V / I2V / FL2V / Ref2V + `768p`/`1080p` 3-pass HD upscaling? Open **`02_MiniMax_H3_Unified_Production.json`** or **`03_MiniMax_H3_Ultra_Quality.json`**.*"
+        "# 01 \u2014 Temporal Upscaler Example (Core Nodes Only)\n\nA minimal, zero-dependency showcase showing **how the temporal de-smear nodes work** (requires only ComfyUI v0.48+ and this node pack).\n\n### Flow (Left \u2192 Right)\n1. **Pass 1 (`672\u00d7384`)**: Generates base video + audio (`beta 12` + `balanced` spatial-patch cache = `9/12` steps).\n2. **Temporal Upscaler + Crop**: Detects smeared motion bursts (`1x/2x/3x/4x`) and crops just the active burst.\n3. **Pass 2 De-Smear + Merge**: Refines only the expanded burst in 2 steps and merges it back.\n4. **Temporal VAE Decode**: Recovers exact real-time 24 fps frames + untouched Pass-1 audio.\n\n*Want full T2V / I2V / FL2V / Ref2V + `768p`/`1080p` 3-pass HD upscaling? Open **`02_MiniMax_H3_Unified_Production.json`** or **`03_MiniMax_H3_Ultra_Quality.json`**.*"
       ],
       "color": "#432",
       "bgcolor": "#653"
@@ -681,7 +681,8 @@
         true,
         "39-42, 49",
         true,
-        0.25
+        0.25,
+        ""
       ]
     },
     {
@@ -1869,7 +1870,7 @@
       "title": "How Temporal De-Smear Works",
       "properties": {},
       "widgets_values": [
-        "### What These Two Nodes Do\n\n1. **`MiniMax H3 Temporal Upscaler (De-Smear)`**\n   - Scores every 17-frame block directly in latent space (zero Pass-1 VAE decode).\n   - Calm blocks stay **`1x`** (auto-skipped!). Fast flips, punches, and sword arcs expand to **`2x`, `3x`, or native single-pass `4x`** using V2 (`DeGhostTemporalBridge`).\n   - Stretches Pass-1 audio onto the dilated clock so speech stays lip-sync locked.\n   - Outputs a `hold_map` remembering which exact frames to keep at the end.\n\n2. **`MiniMax H3 Crop Motion Window`**\n   - Slices out only the hot motion burst (+1 untouched 17-frame anchor block on each side) so Pass 2 runs **2x–4x faster**."
+        "### What These Two Nodes Do\n\n1. **`MiniMax H3 Temporal Upscaler (De-Smear)`**\n   - Scores every 17-frame block directly in latent space (zero Pass-1 VAE decode).\n   - Calm blocks stay **`1x`** (auto-skipped!). Fast flips, punches, and sword arcs expand to **`2x`, `3x`, or native single-pass `4x`** using V2 (`DeGhostTemporalBridge`).\n   - Stretches Pass-1 audio onto the dilated clock so speech stays lip-sync locked.\n   - Outputs a `hold_map` remembering which exact frames to keep at the end.\n\n2. **`MiniMax H3 Crop Motion Window`**\n   - Slices out only the hot motion burst (+1 untouched 17-frame anchor block on each side) so Pass 2 runs **2x\u20134x faster**."
       ]
     },
     {
@@ -2276,7 +2277,7 @@
     },
     {
       "id": 3,
-      "title": "3. Pass 1 — Base Generation (384p)",
+      "title": "3. Pass 1 \u2014 Base Generation (384p)",
       "bounding": [
         1225,
         0,
@@ -2302,7 +2303,7 @@
     },
     {
       "id": 5,
-      "title": "5. Pass 2 — Selective 2-Step De-Smear & Merge",
+      "title": "5. Pass 2 \u2014 Selective 2-Step De-Smear & Merge",
       "bounding": [
         2395,
         0,

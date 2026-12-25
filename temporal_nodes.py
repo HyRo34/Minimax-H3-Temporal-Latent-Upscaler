@@ -494,7 +494,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         kf_ckpt_path = spatial_path if use_decoupled_spatial else checkpoint_path
         hi_res_kfs = {}
         hi_res_img_refs = {}
-        if needs_spatial and vae is not None:
+        if needs_spatial:
             hi_res_kfs, hi_res_img_refs, hd_notes = _reencode_hd_refs_and_keyframes(
                 conditioning,
                 vae,
@@ -795,7 +795,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
 
         if scheduler in ("piflow_4step", "piflow_5step"):
             steps_n = 4 if scheduler == "piflow_4step" else 5
-            t_raw = torch.cat([torch.linspace(0.96, 0.16, steps_n, dtype=torch.float32), torch.zeros(1, dtype=torch.float32)])
+            # Official pi-H3 1.5 schedule (Lakonik/ComfyUI-piFlow): max_raw_t=1.0, min_raw_t=0.0, final_step_size_scale=0.5
+            final_t = 0.5 / (steps_n - 1 + 0.5)
+            t_raw = torch.cat([torch.linspace(1.0, final_t, steps_n, dtype=torch.float32), torch.zeros(1, dtype=torch.float32)])
             shift, tail = cls._shift_knots(model, t_raw)
             logging.info("[MiniMaxH3UpscaleSchedule] %s (shift=%.1f) -> %d steps, tail=%s", scheduler, shift, steps_n, [round(float(x), 5) for x in tail])
             return io.NodeOutput(tail)

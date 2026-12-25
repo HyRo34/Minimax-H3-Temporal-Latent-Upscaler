@@ -40,7 +40,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -88,7 +88,7 @@
           ]
         }
       ],
-      "title": "Pass 2 De-Smear (ON = Clean Fast Motion · OFF = Skip)",
+      "title": "Pass 2 De-Smear (ON = Clean Fast Motion \u00b7 OFF = Skip)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -134,7 +134,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Generative 768p HD (ON = 768p HD · OFF = 480p Fast)",
+      "title": "Pass 3 Generative 768p HD (ON = 768p HD \u00b7 OFF = 480p Fast)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -219,7 +219,7 @@
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "integrated_multimodal_description: [Shot 1] Photorealistic 35mm film cinematography at a sun-drenched concrete skatepark during late golden hour. A low-angle tracking camera glides inches above the warm sunlit concrete, framed tight in shallow depth of field on a young skateboarder's black canvas sneakers and worn maple skateboard deck rolling smoothly toward a five-step concrete stairset with a steel handrail. Long golden shadows stretch across the smooth concrete; warm backlight rims the skater's grey hoodie and dark jeans against dark silhouetted trees and a pale amber sky. [Shot 2] At 00:01.700, the skater pops the tail sharply off the top concrete edge and executes a clean kickflip down the five stairs—the skateboard rotates beneath his sneakers mid-air as the camera tilts smoothly upward and pulls back to a crisp wide shot, catching him absorbing the landing cleanly with bent knees and rolling away across the sunlit plaza.\n\noverall_soundscape: Crisp urethane skateboard wheels rolling over smooth concrete, a sharp wooden pop and snappy mid-air flip click, clean four-wheel landing slap, faint distant breeze through trees, natural outdoor acoustics."
+        "integrated_multimodal_description: [Shot 1] Photorealistic 35mm film cinematography at a sun-drenched concrete skatepark during late golden hour. A low-angle tracking camera glides inches above the warm sunlit concrete, framed tight in shallow depth of field on a young skateboarder's black canvas sneakers and worn maple skateboard deck rolling smoothly toward a five-step concrete stairset with a steel handrail. Long golden shadows stretch across the smooth concrete; warm backlight rims the skater's grey hoodie and dark jeans against dark silhouetted trees and a pale amber sky. [Shot 2] At 00:01.700, the skater pops the tail sharply off the top concrete edge and executes a clean kickflip down the five stairs\u2014the skateboard rotates beneath his sneakers mid-air as the camera tilts smoothly upward and pulls back to a crisp wide shot, catching him absorbing the landing cleanly with bent knees and rolling away across the sunlit plaza.\n\noverall_soundscape: Crisp urethane skateboard wheels rolling over smooth concrete, a sharp wooden pop and snappy mid-air flip click, clean four-wheel landing slap, faint distant breeze through trees, natural outdoor acoustics."
       ]
     },
     {
@@ -569,7 +569,7 @@
           ]
         }
       ],
-      "title": "★ YOUR LoRAs — Style / Character (Put LoRAs Here!)",
+      "title": "\u2605 YOUR LoRAs \u2014 Style / Character (Put LoRAs Here!)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -613,7 +613,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2 — FlashGen + Adaptive 4× De-Smear + TaoMate HD\n- **Single-Stage Pass 1**: 5-step `FlashGen` (`~1.6–2.0 min` warm for 5s 480p; `~3.0–3.2 min` for 9–10s) — ~1.8× faster than old multi-stage hybrids, cleaner dialogue audio & ref fidelity, zero dark crush.\n- **Pass 2 De-Smear (`~0.5–1.3 min` 5s / `~2.5 min` 9–10s)**: `auto_adaptive_4x` + `distilled_2step` (`[0.80, 0.42, 0.0]`) clears fast-motion 4× VAE ghosting and auto-skips calm clips in 0 steps. Toggle OFF for quick 480p drafts.\n- **Pass 3 Generative HD (ON by default)**: `TaoMate-RefVSR-upsampler 1.6×` (`1376×768`) + HD Ref2V/I2V keyframe re-encoding + `taomate_1step` (`~3.8–5.6 min` warm 5s `768p`, `~10.1–10.8 min` warm 9–10s `768p`).\n- **`1088p` Full HD Tip**: Set Pass 3 `spatial_scale = 2.24` (`1920×1088`) — runs `~5.4 min` warm (5s) or `~14.3 min` warm (9s across `7×22t` windows, zero OOM on 8 GB VRAM). Switch Pass 3 to `taomate_2step` only for extra micro-texture at ~2× Pass-3 time.\n- **Put style/character LoRAs ONLY in the green `★ YOUR LoRAs` box** (`all_passes` default; `exclude_audio = True`). Leave `INTERNAL AUTO` untouched.\n- **Modes**: Leave `Mode Switch` OFF for T2V/I2V/FL2V (enable Input A/B above). Turn ON for Ref2V (`<Picture 1..3>`, `<Video 1>`, `<Audio 1>`).\n- **Kinetic Prompt Tip**: Describe concrete physical beats every `1.5–2.0s` (e.g. `shot_1`–`shot_3`) to avoid static sliding poses."
+        "### Ultra V2 \u2014 FlashGen + Adaptive 4\u00d7 De-Smear + TaoMate HD\n- **Single-Stage Pass 1**: 5-step `FlashGen` (`~1.6\u20132.0 min` warm for 5s 480p; `~3.0\u20133.2 min` for 9\u201310s) \u2014 ~1.8\u00d7 faster than old multi-stage hybrids, cleaner dialogue audio & ref fidelity, zero dark crush.\n- **Pass 2 De-Smear (`~0.5\u20131.3 min` 5s / `~2.5 min` 9\u201310s)**: `auto_adaptive_4x` + `distilled_2step` (`[0.80, 0.42, 0.0]`) clears fast-motion 4\u00d7 VAE ghosting and auto-skips calm clips in 0 steps. Toggle OFF for quick 480p drafts.\n- **Pass 3 Generative HD (ON by default)**: `TaoMate-RefVSR-upsampler 1.6\u00d7` (`1376\u00d7768`) + HD Ref2V/I2V keyframe re-encoding + `taomate_1step` (`~3.8\u20135.6 min` warm 5s `768p`, `~10.1\u201310.8 min` warm 9\u201310s `768p`).\n- **`1088p` Full HD Tip**: Set Pass 3 `spatial_scale = 2.24` (`1920\u00d71088`) \u2014 runs `~5.4 min` warm (5s) or `~14.3 min` warm (9s across `7\u00d722t` windows, zero OOM on 8 GB VRAM). Switch Pass 3 to `taomate_2step` only for extra micro-texture at ~2\u00d7 Pass-3 time.\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` box** (`all_passes` default; `exclude_audio = True`). Leave `INTERNAL AUTO` untouched.\n- **Modes**: Leave `Mode Switch` OFF for T2V/I2V/FL2V (enable Input A/B above). Turn ON for Ref2V (`<Picture 1..3>`, `<Video 1>`, `<Audio 1>`).\n- **Kinetic Prompt Tip**: Describe concrete physical beats every `1.5\u20132.0s` (e.g. `shot_1`\u2013`shot_3`) to avoid static sliding poses."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -999,7 +999,7 @@
           "links": []
         }
       ],
-      "title": "Ref Video (<Video 1> · 480p)",
+      "title": "Ref Video (<Video 1> \u00b7 480p)",
       "properties": {
         "Node name for S&R": "VHS_LoadVideo"
       },
@@ -1346,7 +1346,8 @@
         true,
         "39-42, 49",
         true,
-        0.25
+        0.25,
+        ""
       ],
       "color": "#23384d",
       "bgcolor": "#1b2a3a"
@@ -1402,7 +1403,7 @@
           "slot_index": 0
         }
       ],
-      "title": "INTERNAL — Sigma Shift (Video 12 / Audio 3)",
+      "title": "INTERNAL \u2014 Sigma Shift (Video 12 / Audio 3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3SigmaShift"
       },
@@ -1564,7 +1565,7 @@
           ]
         }
       ],
-      "title": "INTERNAL AUTO — Engine LoRAs (FlashGen P1+P2 · TaoMate P3)",
+      "title": "INTERNAL AUTO \u2014 Engine LoRAs (FlashGen P1+P2 \u00b7 TaoMate P3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -1685,7 +1686,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — FL2VA Conditioning",
+      "title": "INTERNAL \u2014 FL2VA Conditioning",
       "properties": {
         "Node name for S&R": "MiniMaxH3ImageToVideo",
         "cnr_id": "comfy-core"
@@ -1870,7 +1871,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Ref2VA Conditioning (match)",
+      "title": "INTERNAL \u2014 Ref2VA Conditioning (match)",
       "properties": {
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "cnr_id": "comfy-core"
@@ -1964,7 +1965,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — 3D-RoPE Ref Token Prune (Video)",
+      "title": "INTERNAL \u2014 3D-RoPE Ref Token Prune (Video)",
       "properties": {
         "Node name for S&R": "MiniMaxH3RefPrune"
       },
@@ -2031,7 +2032,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Active Conditioning Switch",
+      "title": "INTERNAL \u2014 Active Conditioning Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2093,7 +2094,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Active Empty Latent Switch",
+      "title": "INTERNAL \u2014 Active Empty Latent Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2298,7 +2299,7 @@
           "links": []
         }
       ],
-      "title": "Pass 1 Sample — 5-Step FlashGen (Euler)",
+      "title": "Pass 1 Sample \u2014 5-Step FlashGen (Euler)",
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced",
         "cnr_id": "comfy-core"
@@ -2344,7 +2345,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 1 Guider",
+      "title": "INTERNAL \u2014 Pass 1 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -2390,7 +2391,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Shared Sampler (euler)",
+      "title": "INTERNAL \u2014 Shared Sampler (euler)",
       "properties": {
         "cnr_id": "comfy-core",
         "ver": "0.18.0",
@@ -2595,7 +2596,7 @@
         "",
         "auto"
       ],
-      "title": "Pass 2 — Adaptive 4x De-Smear (Zero Ghosting)"
+      "title": "Pass 2 \u2014 Adaptive 4x De-Smear (Zero Ghosting)"
     },
     {
       "id": 37,
@@ -2671,7 +2672,7 @@
           ]
         }
       ],
-      "title": "Pass 2 Schedule (2-Step De-Smear · Auto-Skip Calm)",
+      "title": "Pass 2 Schedule (2-Step De-Smear \u00b7 Auto-Skip Calm)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -2873,7 +2874,7 @@
           "links": []
         }
       ],
-      "title": "INTERNAL — Crop Motion Window",
+      "title": "INTERNAL \u2014 Crop Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3CropMotionWindow"
       },
@@ -2929,7 +2930,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Merge Motion Window",
+      "title": "INTERNAL \u2014 Merge Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3MergeMotionWindow"
       },
@@ -2976,7 +2977,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Guider",
+      "title": "INTERNAL \u2014 Pass 2 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -3021,7 +3022,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Empty Hold Map",
+      "title": "INTERNAL \u2014 Empty Hold Map",
       "properties": {
         "Node name for S&R": "PrimitiveString",
         "cnr_id": "comfy-core"
@@ -3082,7 +3083,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Latent Switch",
+      "title": "INTERNAL \u2014 Pass 2 Latent Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3144,7 +3145,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Cond Switch",
+      "title": "INTERNAL \u2014 Pass 2 Cond Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3207,7 +3208,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Hold Map Switch",
+      "title": "INTERNAL \u2014 Pass 2 Hold Map Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3414,7 +3415,7 @@
         "",
         "auto"
       ],
-      "title": "Pass 3 — 1.6x TaoMate Spatial + HD Refs (1344x768)"
+      "title": "Pass 3 \u2014 1.6x TaoMate Spatial + HD Refs (1344x768)"
     },
     {
       "id": 49,
@@ -3490,7 +3491,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (taomate_1step · or taomate_2step Max)",
+      "title": "Pass 3 Schedule (taomate_1step \u00b7 or taomate_2step Max)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -3609,7 +3610,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 3 Guider",
+      "title": "INTERNAL \u2014 Pass 3 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -3668,7 +3669,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Final Latent Switch (480p / 768p)",
+      "title": "INTERNAL \u2014 Final Latent Switch (480p / 768p)",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -4738,7 +4739,7 @@
   "groups": [
     {
       "id": 1,
-      "title": "1. START HERE — Controls, Prompt & YOUR LoRAs",
+      "title": "1. START HERE \u2014 Controls, Prompt & YOUR LoRAs",
       "bounding": [
         20,
         15,
@@ -4803,7 +4804,7 @@
     },
     {
       "id": 6,
-      "title": "Input E: Ref Video (<Video 1> · 480p)",
+      "title": "Input E: Ref Video (<Video 1> \u00b7 480p)",
       "bounding": [
         520,
         1140,
@@ -4829,7 +4830,7 @@
     },
     {
       "id": 8,
-      "title": "3. Pass 1 — Single-Stage FlashGen (5-Step)",
+      "title": "3. Pass 1 \u2014 Single-Stage FlashGen (5-Step)",
       "bounding": [
         1400,
         15,
@@ -4842,7 +4843,7 @@
     },
     {
       "id": 9,
-      "title": "4. Pass 2 — Adaptive 4x De-Smear (2-Step)",
+      "title": "4. Pass 2 \u2014 Adaptive 4x De-Smear (2-Step)",
       "bounding": [
         1860,
         15,
@@ -4855,7 +4856,7 @@
     },
     {
       "id": 10,
-      "title": "5. Pass 3 — Generative 768p HD (TaoMate 1.6x)",
+      "title": "5. Pass 3 \u2014 Generative 768p HD (TaoMate 1.6x)",
       "bounding": [
         2320,
         15,

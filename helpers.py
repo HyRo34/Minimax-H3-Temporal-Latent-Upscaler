@@ -266,6 +266,30 @@ def _reencode_hd_refs_and_keyframes(
     hi_res_kfs = {}
     hi_res_img_refs = {}
     notes = []
+
+    # Fast-path: reuse pre-encoded Dual-Res HD RefPack latents with ZERO VAE load/encode!
+    if include_img_refs:
+        cached_hd = None
+        for _, m in conditioning:
+            if isinstance(m.get("minimax_hd_refs"), dict) and m["minimax_hd_refs"]:
+                cached_hd = m["minimax_hd_refs"]
+                break
+        if cached_hd:
+            descs = []
+            for r_idx, item in sorted(cached_hd.items()):
+                if isinstance(item, tuple) and len(item) == 3 and torch.is_tensor(item[0]):
+                    hi_res_img_refs[int(r_idx)] = item
+                    descs.append(f"ref{int(r_idx) + 1}={int(item[2]) * 16}x{int(item[1]) * 16}")
+            if hi_res_img_refs:
+                notes.append(f"Dual-Res RefPack HD cache hit (0.00s VAE): {', '.join(descs)}.")
+                logging.info(
+                    "%s Pass-3 Dual-Res RefPack HD cache hit (0 VAE calls): %s.",
+                    log_prefix, ", ".join(descs),
+                )
+                has_kfs_check = any(bool(m.get("minimax_keyframes")) for _, m in conditioning)
+                if not has_kfs_check:
+                    return hi_res_kfs, hi_res_img_refs, notes
+
     if vae is None:
         return hi_res_kfs, hi_res_img_refs, notes
 

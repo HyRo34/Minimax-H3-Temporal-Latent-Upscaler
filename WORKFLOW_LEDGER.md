@@ -198,3 +198,91 @@ Initial downscaled-grid + Laplacian scoring falsely favored `Pi-H3 1.5 + Open-Re
 **Practical Setup Guidance (Node `81` `MiniMaxH3MultiBypassLoRA`)**:
 - **Single-LoRA default** (`06_MiniMax_H3_Ultra_V2.1.json`): `Pi-H3 1.5 @ 1.0` (`all_passes`, `exclude_audio = False`) + `spatial_checkpoint = "auto"` (`H3-Causal` > `TaoMate` > `LBH 3D`).
 - **Anti-overbake Pass-3 upgrade**: Set `lora_1 = Pi-H3 1.5 @ 1.0` to `pass1_and_pass2`, and set `lora_2` (`pass3_only`) to **`Silver DARE-TIES v3.1 @ 0.85`** (best all-rounder across photoreal/anime/action) or **`LightX2V-8s @ 0.75`** (creamiest 35mm film bokeh & lightest `348 MB` file).
+
+---
+
+## Experimental Level-Up: `TEL`, `RAMP (comfy-kitchen)`, Dual-Res `RefPacks` & Pass-2/3 `H3-Tiny` Audit (2026-12-25)
+
+All experiments ran live on the RTX 4060 Laptop 8 GB server (`ComfyUI 0.48.0`, `PyTorch 2.13.0+cu130`, `comfy-kitchen 0.2.43`, `DopeRef`, `Qwen3-VL-32B Q4_K_M`, `Sol-H3-VAE INT8`, `Pi-H3 1.5` 4-step `euler`) and were audited at **true unresized 1:1 and 200% nearest-neighbor pixel zoom**.
+
+### 1. Campaign 1 — Training-Free Text Encoder Looping (`TEL`, `MiniMaxH3TextEncoderLoop`)
+
+Prompt: 73f `832×480` T2V dusk rain-slicked Tokyo convertible (multi-beat causal sequence: laugh & speak → shift wooden gear lever → V8 rumbles & car drives away), seed `424242`. Implemented via thread-local hook on `Llama2_.forward` with `comfy.model_prefetch` (`0` extra VRAM on 8 GB GPUs) + DeepStack injected only on `loop_idx == 0`.
+
+| Config (`MiniMaxH3TextEncoderLoop`) | Wall Time | TE Time | `diff_mean` | `frozen_pct` | `aud_M` (300–4kHz) | True 1:1 Visual Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `T0_base` (TEL OFF) | `108.5s` | — | `3.73` | `8.3%` | `31.0%` | Car stays parked/frozen the entire clip; shifting hand smears on `f62`. |
+| **`T1_27_30_3x_rms`** (`27..30`, `extra_loops=2`, `alpha=1.0`, **`preserve_rms=True`**) | **`113.3s` (`+4.8s`)** | `16.18s` | **`9.22`** | **`0.0%`** | **`38.3%`** | **CLEAR WINNER**: Only config that nailed the full causal arc (parked `f10` → shifts gear with clean fingers `f36` → drives down wet street `f62`). Natural skin/freckles/raindrops, zero over-baking. |
+| `T2_27_30_3x_raw` (`preserve_rms=False`) | `139.0s` | — | `8.11` | `0.0%` | `34.1%` | **REJECTED**: `1.64×` RMS norm inflation softens textures (`lap=391`), skips parked beat, smears hand on `f62`. |
+| `T3_24_31_2x_rms` / `T4_27_30_3x_a05` / `T5_32_39_2x_rms` | `100–143s` | — | `3.45–4.29` | `1–6%` | `31–33%` | Too weak — car stayed parked like `T0`. |
+
+**Locked TEL Default**: `start_layer=27, end_layer=30, extra_loops=2 (3×), blend_alpha=1.0, preserve_rms=True, token_scope="text_only", vision_cache=True`.
+- **Persistent Vision Cache**: Keyed by encoder class + `model_type` (survives 8 GB VRAM `MiniMaxH3TEModel_` unload/reload!) with fp16-roundtripped RefPack vision tensors so RAM-cached and disk-loaded RefPacks share identical SHA1 cache keys (`2 hit(s), 0 miss(es)` verified across 8 GB reloads).
+
+### 2. RAMP Kernel Micro-Benchmark (`B=1, H=24, S=11520, D=128`, `bf16`, RTX 4060 8 GB)
+
+Upstream RAMP's `dense_widened` (`D=128 → 136` padded SDPA) costs `~183 ms/call` (`~194s` Pass 1 vs `78s` native `comfy-kitchen`). Switching dense per-key bias to fused **`comfy_kitchen.sol_attn(..., sink_blocks=[0, N], sink_q=[0, N], key_bias=kb, topk_ratio=0.0)`** (`dense_ck_key_bias`) delivers an **8.14× kernel speedup** with exact BF16 numerical parity (`mean_abs=0.00018, max_abs=0.00391`):
+
+| Attention Path | `ms / call` | `50-block step` | Speedup vs Widened |
+| --- | ---: | ---: | ---: |
+| `SDPA widened (D=136)` *(upstream dense RAMP)* | `182.79 ms` | `9.14s` | `1.00×` |
+| `SDPA unbiased (D=128)` | `94.46 ms` | `4.72s` | `1.94×` |
+| `SDPA attn_mask [1,1,1,S]` (`dense_sdpa_key_bias`) | `100.98 ms` | `5.05s` | `1.81×` |
+| **`comfy_kitchen.sol_attn` DENSE `key_bias`** (`dense_ck_key_bias`) | **`22.46 ms`** | **`1.12s`** | **`8.14×`** |
+| **`comfy_kitchen.sol_attn` SPARSE `topk=0.20` `key_bias`** (`spark_key_bias`) | **`11.11 ms`** | **`0.56s`** | **`16.45×`** |
+
+### 3. Campaigns 2 & 3 — Dual-Res `RefPacks` + `RAMP` + 360° Panorama + Pass-3 `H3-Tiny` Skip Audit (`1344×768` 3-Pass E2E)
+
+Scene: `<Picture 1>` `bea_ref__Beatrice.png` + `<Picture 2>` `luke_refs__artist_workshop_4k.png` (4K equirectangular 360° room), 73f `832×480 → V3 De-Smear → H3-Causal 1.6× 1344×768`, seed `777777`.
+
+- **Dual-Res RefPack Parity (`R0_true_native` `149.1s` vs `R1_refpack_fast` `149.5s`)**: Visually **1:1 pixel-identical** when `vision` is stored at `draft_megapixels` (matching native `ref_image_size="match"` TE token count) and `hd_latent` is cached at `1.03 MP` (`1344×768` / `1440×704`) for **0.00s Pass-3 VAE**.
+- **RAMP Sweet Spot for Character + 360° Room**: Scoped `full_at` strictly to `scale_mode="share"` (leaving `multiplier` direct). Keeping `<Picture 1>` character at **`1.0 → 1.0`** preserves 100% costume fidelity (crown, pink bows, striped stockings), while dialing `<Picture 2>` 360° room to **`0.25 → 0.15`** + `ref_bg_suppress=0.50` (`pass_scope="pass1_only"`) un-warps the room cleanly with warm lighting and dynamic motion.
+
+| E2E Arm (`1344×768`, 3-Pass) | Total Time | Pass 1 (`4s`) | Pass 3 (`1s`) | Pass-3 VAE | `diff_mean` | `lap_var` | True 1:1 + 200% Nearest-Neighbor Zoom Verdict |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| `E3A_native_baseline` (Stock TE, No RAMP, Native Ref2V, `Pi-H3` P3) | `194.8s` | `78s` | `33.0s` | `4.8s` (2 HD re-encodes) | `15.75` | `292.9` | Stiff rooted pose, muted shadows, softer curtain & wall paintings. |
+| `E3B_full_levelup` *(pre-fix `dense_widened` bug)* | `302.6s` | `194s` | `31.2s` | Skipped (fixed) | `17.94` | `505.6` | Exposed `_widened_attention` `seq_q != seq_k` bug in `_leading(stop)` and `vae is not None` gate in `temporal_nodes.py`. |
+| **`E3B_fast_levelup`** (`TEL 27..30 3× rms` + `RAMP dense_ck_key_bias` + Dual-Res RefPack + `Silver DARE-TIES v3.1 @ 0.85` P3) | **`208.2s`** *(cold)* | **`75s`** (`18.8s/it`) | `31.2s` (`0` rogues) | **`0.00s`** (HD cache hit!) | **`17.68`** | `495.4` | **CLEAR WINNER**: Full 360° dance across sunlit floor, 100% identity lock (crown, ribbons, striped stockings), **faster Pass 1 than stock `E3A`**, crisp clean anime ink & smooth oil paintings at 200% zoom with **zero over-baking**. |
+| `E3C_levelup_skip8` (`E3B_fast` + `refine_skip_blocks="6-11, 13, 15"` + Vision Cache hit `2/2`) | `206.9s` | `81s` | `27.8s` (`-3.3s`) | **`0.00s`** | `17.76` | `542.7` | **BLOCK SKIP NOT FREE (OPT-IN ONLY)**: Confirmed persistent `Vision cache: 2 hit(s), 0 miss(es)`, but skipping 8/50 Pass-3 blocks saved only `3.3s` (`1.6%`) while introducing subtle shadow-crunch grain on dark painting frames and mild hairline contrast harshness at 200% zoom. Kept `refine_skip_blocks=""` (OFF by default). |
+
+### 4. Campaign 4 — Photoreal Live-Action 3-Pass E2E Verification (`1344×768`)
+
+Scene: Rain-slicked dusk Tokyo convertible (73f `832×480 → V3 → H3-Causal 1.6× 1344×768`, seed `424242`).
+
+| Arm (`1344×768`, 3-Pass) | Total Time | `diff_mean` | `clip_pct` | `aud_M` (300–4kHz) | True 1:1 + 200% Nearest-Neighbor Zoom Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `P4A_stock_pih3` (TEL OFF + `Pi-H3` P3) | `158.2s` | `4.88` | `0.03%` | `31.0%` | Car stays dead-parked `f10→f62`, hand blurs on `f62`, slightly stippled raindrops/metal A-pillar at 200% zoom. |
+| **`P4B_tel_silver`** (`TEL 27..30 3× rms` + `Silver DARE-TIES v3.1 @ 0.85` P3) | **`161.0s` (`+2.8s`)** | **`12.48`** | **`0.02%`** | **`38.3%`** | **CLEAR WINNER**: Full causal driving sequence across wet Tokyo crosswalk (eyes reflected in rearview mirror), buttery-smooth brushed chrome spokes, natural raindrops, clean dark door panels, zero waxy skin or specular speckles at 200% zoom. |
+
+### 5. Shipped Workflows & Nodes (`experimental`)
+- **5 New Nodes**: `MiniMaxH3TextEncoderLoop` (`tel_nodes.py`), `MiniMaxH3RefAttention` (`ramp_nodes.py`), `MiniMaxH3RefPackEncode` / `MiniMaxH3RefPackLoad` / `MiniMaxH3RefPackCondition` (`refpack_nodes.py`).
+- **`06_MiniMax_H3_Ultra_V2.1.json`** (54 nodes, 95 links, 0 overlaps): Upgraded with `TEL` ON by default (`27..30, 3×, preserve_rms=True, text_only, vision_cache=True`), optional `RAMP` node wired OFF (`0ms` overhead, toggle ON for 360°/multi-ref), synced `FastPatch` schema (`refine_skip_blocks=""`), and updated Pass-3 `H3-Causal` + optional `Silver DARE-TIES v3.1` guide.
+- **`07_MiniMax_H3_RefPack_RAMP_Studio.json`** (51 nodes, 78 links, 0 overlaps): Dedicated Dual-Res RefPack (`.safetensors` draft+HD cache, 0-VAE Pass 1 & Pass 3) + expanded `RAMP` (`dense_ck_key_bias` via `comfy-kitchen`) + 360° Panorama + `TEL` + 3-Pass V3 De-Smear + `H3-Causal 1.6×` studio workflow.
+
+### 6. Critical Bug Fixes Discovered via Close-Up Photoreal Audit (`selfie_5s_768p`, 2026-12-25)
+
+A real-world 5s (`124f`) bright indoor close-up smartphone selfie (`<Picture 1>` `luma=128.0, std=58.7, clip=0.08%`) exposed **three** subtle issues that earlier darker/faster benchmarks missed:
+
+1. **CRITICAL BUG in `bypass_lora.py` on packed sub-8-bit `WxA8` checkpoints (`DopeRef_pruned_wxa8_gptq_opt.safetensors`):**
+   - `_append_bypass_lora_stack` checked LoRA shapes against packed `base_w.shape` (e.g., `[28672, 4032]` packed `w6a8` bytes) instead of logical `(mod.out_features, mod.in_features)` (`[28672, 5376]`), silently skipping **50/207** weights of `Pi-H3 1.5`, **100/208** of `LightX2V-8s`, and **151** of `Silver DARE-TIES v3.1`!
+   - Additionally, `Pi-H3 1.5`'s `53` `.diff` weight tensors (`adaln_proj.linear.diff`, `final_layer.*.diff`) fell through to `m.add_patches()` (ungated), leaking into Pass 3 at `1.0` on top of `Silver DARE-TIES` / `LightX2V`.
+   - **Fix (`bypass_lora.py`)**: Check logical `(mod.out_features, mod.in_features)` and route 2D `.diff` weights through pass-gated `("weight_diff", diff_w)` inside `_MultiBypassForwardHook`. Restored `265/265` matched weights (`0` leaked patches) for `Pi-H3 + Silver` and `208/208` for `LightX2V-8s`, cutting `Pi-H3` selfie overbake from **`luma=138.3 / std=71.0 / clip=3.89%`** → **`luma=128.1 / std=61.0 / clip=0.18%`** (matching `<Picture 1>`'s `128.0 / 58.7 / 0.08%`!).
+2. **17-Frame (`t % 5 == 0`) Brightness Sawtooth in `H3-Causal-Upsampler` (`temporal_checkpoint.py`):**
+   - `H3-Causal-Upsampler` weights amplify `Sol-H3-VAE`'s 5-token block variance ramp (`std_ratio = 1.10 → 1.20 → 1.23 → 1.28 → 1.30`, then snapping back `-18%` at `t=5, 10, 15, ...`), causing a `-3.3` to `-4.25` raw brightness dip at every 17th frame (`f17, f34, f51, f68, f85, f102, f119`) on bright indoor clips.
+   - **Fix (`temporal_checkpoint.py`)**: Per-token, per-channel `(mean, std)` alignment inside `H3CausalSpatialLatentUpscaler.forward` when `out_t == in_t`. Cut raw `dl@17k` in half, dropped Pass-3 `dl@17k` from `-3.5..-5.1` → **`-0.22..-1.30`** (matching `TaoMate`), while preserving `H3-Causal`'s softer highlight rolloff (`clip 0.11–0.18%` vs `TaoMate 0.37%`).
+3. **Quiet Room-Tone Audio on 4-Step `Pi-H3 1.5` (`piflow_4step`, `euler`):**
+   - Even with all `207/207` weights active (and with both `exclude_audio=False` and `True`), 4-step `piflow_4step` Euler leaves quiet ambient/muffled-music audio under-converged (`-24.5 dB`, `<300 Hz = 55%`, `>2 kHz = 0.1%`, audible low drone).
+   - **`LightX2V-8s @ 0.75` (`208/208` fixed) + `TEL` + `shift 6/3` + `turbo_6step` + `ER-SDE` + `exclude_audio=True` + Fixed `H3-Causal`** (`F3B_lx2v_causal_fixed`, `178.2s` warm 5s `1344×768`) fixed all three simultaneously: `luma=128.6`, `std=61.0`, **`clip=0.11%`**, `dl@17k = -0.22..-1.34`, and genuinely quiet natural room tone (`-46.0 dB`, `<120 Hz = 9.2%`, `300–2 kHz = 65.2%`).
+4. **Official `pi-H3 1.5` Sigma Schedule (`temporal_nodes.py`) & `INT8` vs `WxA8` Quantization A/B:**
+   - Updated `piflow_4step` / `piflow_5step` in `MiniMaxH3UpscaleSchedule` to Lakonik's exact `ComfyUI-piFlow` formula (`max_raw_t=1.0`, `min_raw_t=0.0`, `final_step_size_scale=0.5`, yielding `[1.0, 0.96774, 0.9, 0.66667, 0.0]` at `shift=12.0`).
+   - Head-to-head 5s `1344×768` Ref2V (`Pi-H3 1.5` + `Silver DARE-TIES v3.1 @ 0.85` Pass 3 + Fixed `H3-Causal 1.6×`, seed `20261225`) after the `bypass_lora.py` WxA8 fix showed `DopeRef_pruned_int8_convrot` (`19995 MB` staged, `76s` Pass 1 / `38.0s` Pass 3, `145.1s` warm total) and `DopeRef_pruned_wxa8_gptq_opt` (`16888 MB` staged, `75s` Pass 1 / `40.0s` Pass 3) are virtually identical in speed and fidelity (`luma=128.3`, `std=60.9` vs `61.1`, `clip=0.18%` both, `diff=5.44` vs `5.41`).
+
+### 7. Pure Base `DopeRef` INT8 + I2V + `TEL` (`CFG = 1.0`, Zero Turbo LoRAs) vs Muse 2 Target (2026-12-25)
+
+Compared undistilled `DopeRef_pruned_int8_convrot` (`BasicGuider` `CFG = 1.0`, zero turbo LoRAs, `MiniMaxH3ImageToVideo` with `first_frame = user_selfie_ref1.jpg`, `TEL 27..30 3× preserve_rms=True text_only`, `shift 6/3`, `euler`, `block_cache=off`) against the target Muse 2 smartphone selfie (`SfbZd3fSoROlWqq-.mp4`, `1280×720, 120f`):
+
+| Run (`5s` Close-Up Smartphone Selfie) | Warm Time | `luma` / `std` | `clip` | `diff` | `dl@17k` (main) | Audio RMS / Mid (300–2kHz) | True 1:1 Visual Verdict |
+| --- | ---: | --- | ---: | ---: | --- | --- | --- |
+| **Muse 2 Target** (`1280×720`) | — | `129.4 / 58.7` | `0.00%` | `2.67` | smooth | `-43.6 dB` | Calm micro-expression benchmark, matte natural highlights. |
+| `B1_i2v_base_tel_P1` (`832×480`, 12-step `beta`, `CFG=1.0`) | `195s` | `127.2 / 57.9` | `0.03%` | `3.52` | `-0.66..-1.11` | `-50.7 dB` / `66.0%` | Matte natural tone & calm room-tone audio; clean hands/nails. |
+| **`B1_i2v_base_tel_P3`** (`1344×768`, Fixed `H3-Causal 1.6×` + HD `first_frame` re-anchor + 3-step base polish `inject=0.25`, `CFG=1.0`) | **`332.8s`** (`5m 33s`) | **`128.6 / 59.0`** | **`0.03%`** | **`4.21`** | **`-0.55..-0.92`** | **`-50.7 dB` / `66.0%`** | **Closest to Muse 2 exposure/skin parity**: Zero overbaking, zero strobe flash, natural fine skin pores on `f096–f120`, clean midnight-blue almond nails & room tone (`f048` cheek slightly softer and head straightens more actively than Muse 2). |

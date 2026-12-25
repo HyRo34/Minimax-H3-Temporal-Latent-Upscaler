@@ -14,7 +14,7 @@ import comfy.ops
 import comfy.patcher_extension
 from comfy_api.latest import io
 
-from .helpers import CATEGORY
+from .helpers import CATEGORY, _parse_block_indices
 from .bypass_lora import (
     _H3_STEP_GATED_ACTIVE,
     _estimate_active_bypass_lora_gb,
@@ -440,6 +440,12 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     optional=True,
                     tooltip="Pass-1 fraction of steps kept dense before Sol-Attn/Spark-Attn starts (0.15 keeps the first 2-3 high-sigma layout steps dense for crisp composition & faces; Pass 2/3 always start sparse immediately).",
                 ),
+                io.String.Input(
+                    "refine_skip_blocks",
+                    default="",
+                    optional=True,
+                    tooltip="Optional comma-separated DiT double blocks to skip ONLY during Pass-2/Pass-3 refinement (e.g. '6-11, 13, 15' from H3-Tiny saves ~16% compute & PCIe streaming on 8 GB GPUs while keeping Pass 1 untouched; empty = off).",
+                ),
             ],
             outputs=[
                 io.Model.Output(display_name="model"),
@@ -459,6 +465,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         spark_dense_blocks="39-42, 49",
         auto_oom_guard=True,
         sparse_start_percent=0.15,
+        refine_skip_blocks="",
     ):
         if torch.cuda.is_available() and hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
             torch.backends.cuda.matmul.allow_fp16_accumulation = bool(fp16_accumulation)
@@ -559,7 +566,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 _h3_packed_prepare_sampling,
             )
 
-        if cache_obj is not None or auto_oom_guard:
+        skip_refine_ids = _parse_block_indices(refine_skip_blocks, max_blocks=50)
+        if cache_obj is not None or auto_oom_guard or bool(skip_refine_ids):
             oom_guard_on = bool(auto_oom_guard)
 
             def _outer_sample_gate(sample_fn, *args, **kwargs):
@@ -589,6 +597,22 @@ class MiniMaxH3FastPatch(io.ComfyNode):
 
                 added_ctx_handler = False
                 ctx_mem_scale[0] = 1.0
+                saved_skip_dit = None
+                if is_refine and skip_refine_ids and guider is not None:
+                    def _skip_refine_block(b_args, b_extra):
+                        return {"img": b_args["img"]}
+                    to_ref = guider.model_options.setdefault("transformer_options", {})
+                    pr_ref = to_ref.setdefault("patches_replace", {})
+                    dit_ref = dict(pr_ref.get("dit") or {})
+                    saved_skip_dit = pr_ref.get("dit")
+                    for bi in skip_refine_ids:
+                        dit_ref[("double_block", bi)] = _skip_refine_block
+                    pr_ref["dit"] = dit_ref
+                    logging.info(
+                        "[MiniMaxH3FastPatch] Pass-2/3 H3-Tiny block skip active: skipping %d/50 blocks (%s).",
+                        len(skip_refine_ids),
+                        refine_skip_blocks,
+                    )
                 if oom_guard_on and guider is not None:
                     t_lat, h_lat, w_lat, vid_tok, static_ref_tok, synced_ref_per_t = _estimate_h3_tokens(
                         latent_image, latent_shapes, getattr(guider, "conds", None)
@@ -779,6 +803,13 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     return sample_fn(*args, **kwargs)
                 finally:
                     ctx_mem_scale[0] = 1.0
+                    if is_refine and skip_refine_ids and guider is not None:
+                        pr_ref = guider.model_options.get("transformer_options", {}).get("patches_replace")
+                        if isinstance(pr_ref, dict):
+                            if saved_skip_dit is None:
+                                pr_ref.pop("dit", None)
+                            else:
+                                pr_ref["dit"] = saved_skip_dit
                     if sparse_patch is not None:
                         for attr, orig_val in saved_sparse.items():
                             setattr(sparse_patch, attr, orig_val)

@@ -137,7 +137,7 @@ def _estimate_active_bypass_lora_gb(model_patcher, pass_id, start_sigma):
         if aid in seen_adapters:
             continue
         seen_adapters.add(aid)
-        if isinstance(adapter, tuple) and len(adapter) == 2 and adapter[0] == "bias_diff":
+        if isinstance(adapter, tuple) and len(adapter) == 2 and adapter[0] in ("bias_diff", "weight_diff"):
             if torch.is_tensor(adapter[1]):
                 total_bytes += int(adapter[1].numel()) * min(2, int(adapter[1].element_size()))
             continue
@@ -317,6 +317,13 @@ class _MultiBypassForwardHook:
                     continue
                 diff_g = diff_b.to(device=device, dtype=dtype) if dtype is not None else diff_b.to(device=device)
                 prepared.append(["bias_diff", diff_g, scale, gate_mode, split_sigma])
+            elif isinstance(adapter, tuple) and len(adapter) == 2 and adapter[0] == "weight_diff":
+                diff_w = adapter[1]
+                scale = float(strength)
+                if abs(scale) < 1e-12:
+                    continue
+                diff_g = diff_w.to(device=device, dtype=dtype) if dtype is not None else diff_w.to(device=device)
+                prepared.append(["weight_diff", diff_g, scale, gate_mode, split_sigma])
             elif (
                 isinstance(adapter, _lora_mod.LoRAAdapter)
                 and not mod_info["is_conv"]
@@ -407,6 +414,22 @@ class _MultiBypassForwardHook:
                     o2 = None
                 base_out.add_(diff_b, alpha=eff_scale)
                 continue
+            if kind == "weight_diff":
+                diff_w, scale = entry[1], entry[2]
+                eff_scale = scale * step_w
+                if diff_w.device != x.device or diff_w.dtype != x.dtype:
+                    diff_w = diff_w.to(device=x.device, dtype=x.dtype)
+                    entry[1] = diff_w
+                if x2 is None:
+                    x2 = x.reshape(-1, x.shape[-1])
+                    n = x2.shape[0]
+                if o2 is None:
+                    if not base_out.is_contiguous():
+                        base_out = base_out.contiguous()
+                    o2 = base_out.reshape(-1, base_out.shape[-1])
+                for i in range(0, n, 16384):
+                    o2[i:i + 16384].addmm_(x2[i:i + 16384], diff_w.t(), alpha=eff_scale)
+                continue
             if kind == "linear_lora":
                 up, down, scale = entry[1], entry[2], entry[3]
                 eff_scale = scale * step_w
@@ -478,25 +501,54 @@ def _append_bypass_lora_stack(model, loaded_specs):
         for key, patch_data in loaded.items():
             if isinstance(patch_data, _weight_adapter.WeightAdapterBase):
                 if key in model_sd_keys:
+                    mod_key = key[:-7] if key.endswith(".weight") else key
+                    mod = _get_submodule_by_key(m.model, mod_key)
                     base_w = model_sd.get(key)
+                    if mod is not None and hasattr(mod, "out_features") and hasattr(mod, "in_features"):
+                        logical_out, logical_in = int(mod.out_features), int(mod.in_features)
+                    elif torch.is_tensor(base_w) and base_w.ndim == 2:
+                        logical_out, logical_in = int(base_w.shape[0]), int(base_w.shape[1])
+                    else:
+                        logical_out = logical_in = None
                     ws = getattr(patch_data, "weights", None)
                     if (
-                        torch.is_tensor(base_w)
-                        and base_w.ndim == 2
+                        logical_out is not None
                         and isinstance(ws, (list, tuple))
                         and len(ws) >= 2
                         and torch.is_tensor(ws[0])
                         and torch.is_tensor(ws[1])
                         and ws[0].ndim == 2
                         and ws[1].ndim == 2
-                        and (ws[0].shape[0] != base_w.shape[0] or ws[1].shape[1] != base_w.shape[1])
+                        and (ws[0].shape[0] != logical_out or ws[1].shape[1] != logical_in)
                     ):
                         skipped_shape_mismatch += 1
                         continue
-                    mod_key = key[:-7] if key.endswith(".weight") else key
                     prev_stack.append((mod_key, patch_data, strength, gate_mode, float(split_sigma)))
                     added_hooks += 1
                     matched_keys.add(key)
+            elif (
+                key.endswith(".weight")
+                and key in model_sd_keys
+                and isinstance(patch_data, tuple)
+                and len(patch_data) >= 2
+                and patch_data[0] == "diff"
+                and isinstance(patch_data[1], (tuple, list))
+                and len(patch_data[1]) >= 1
+                and torch.is_tensor(patch_data[1][0])
+                and patch_data[1][0].ndim == 2
+            ):
+                mod_key = key[:-7]
+                mod = _get_submodule_by_key(m.model, mod_key)
+                diff_w = patch_data[1][0]
+                if mod is not None and hasattr(mod, "out_features") and hasattr(mod, "in_features"):
+                    if diff_w.shape[0] != int(mod.out_features) or diff_w.shape[1] != int(mod.in_features):
+                        skipped_shape_mismatch += 1
+                        continue
+                    prev_stack.append((mod_key, ("weight_diff", diff_w), strength, gate_mode, float(split_sigma)))
+                    added_hooks += 1
+                    matched_keys.add(key)
+                else:
+                    regular_patches[key] = patch_data
             elif (
                 key.endswith(".bias")
                 and key in model_sd_keys

@@ -967,7 +967,17 @@ class H3CausalSpatialLatentUpscaler(nn.Module):
             for chunk in x_run.split(self.chunk_size, dim=2):
                 out_chunk, histories = self._run_chunk(chunk.contiguous(), (out_h, out_w), 1, histories)
                 outputs.append(out_chunk)
-        return torch.cat(outputs, dim=2).to(dtype=in_dtype)
+        out = torch.cat(outputs, dim=2).float()
+        # Match per-token, per-channel (mean, std) back to input to neutralize H3-Causal's
+        # 5-token (+10% -> +30%) variance sawtooth that causes 17-frame brightness dips on Sol-H3-VAE.
+        if out.shape[2] == x_run.shape[2]:
+            ref_in = x_run.float()
+            in_mean = ref_in.mean(dim=(3, 4), keepdim=True)
+            in_std = ref_in.std(dim=(3, 4), keepdim=True).clamp_min(1e-5)
+            out_mean = out.mean(dim=(3, 4), keepdim=True)
+            out_std = out.std(dim=(3, 4), keepdim=True).clamp_min(1e-5)
+            out = (out - out_mean) * (in_std / out_std) + in_mean
+        return out.to(dtype=in_dtype)
 
     @torch.inference_mode()
     def forward_temporal(

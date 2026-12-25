@@ -23,6 +23,16 @@ from .helpers import (
     SPATIAL_MODELS,
     TEMPORAL_MODELS,
 )
+from .ramp_nodes import MiniMaxH3RefAttention
+from .refpack_nodes import (
+    MiniMaxH3RefPackCondition,
+    MiniMaxH3RefPackEncode,
+    MiniMaxH3RefPackLoad,
+)
+from .tel_nodes import (
+    MiniMaxH3TextEncoderLoop,
+    _install_qwen_tel_hooks,
+)
 from .temporal_nodes import (
     MiniMaxH3CropMotionWindow,
     MiniMaxH3DMADReNoiseSampler,
@@ -40,6 +50,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
     async def get_node_list(self):
         _install_fast_bypass_lora_patch()
         _install_h3_ref_prune_patch()
+        _install_qwen_tel_hooks()
         return [
             MiniMaxH3TemporalUpscaler,
             MiniMaxH3CropMotionWindow,
@@ -55,6 +66,11 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3RefPrune,
             MiniMaxH3SelfLiftPrep,
             MiniMaxH3SelfLift,
+            MiniMaxH3TextEncoderLoop,
+            MiniMaxH3RefAttention,
+            MiniMaxH3RefPackEncode,
+            MiniMaxH3RefPackLoad,
+            MiniMaxH3RefPackCondition,
         ]
 
 

@@ -67,7 +67,7 @@ V3 is trained across landscape, `9:16` portrait, and `1:1` square clips. On fram
 
 ## Included Workflows
 
-All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors`.
+All seven workflows live in [`workflows/`](workflows/) and default to `minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors`.
 
 | Workflow | Best For | Dependencies | Typical Speed (RTX 4060 8 GB) |
 | --- | --- | --- | --- |
@@ -76,7 +76,8 @@ All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_
 | **`03_MiniMax_H3_Ultra_Quality.json`** | Max-fidelity Hybrid-DMAD 3-pass HD (`TaoMate-RefVSR` + `taomate_2step`, `1088p`/up to `4x` ready) | Core + `ComfyUI-GGUF` + `rgthree` + TaoMate or LBH upsampler | `~145–210s` (`3s 768p`) |
 | **`04_MiniMax_H3_Temporal_OpenRegenerate_IC.json`** | **OpenRegenerate-IC + V3 De-Smear** for maximum face, eye, and text fidelity (`10s+` & `1088p` safe) | Core + `ComfyUI-GGUF` + `rgthree` + Open-H3-Regenerate-2K-IC LoRA | `~195–235s` (`3s 768p`) |
 | **`05_MiniMax_H3_Ultra_V2.json`** | **Ultra V2 (FlashGen)** — 5-step `FlashGen @ 0.95` (`euler`, `480p`) + V3 `auto_adaptive_4x` Pass 2 + `TaoMate 1.6x` (`1376x768`) `taomate_1step` Pass 3 with lazy Pass-2/3 toggles and one `★ YOUR LoRAs` box | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `FlashGen` + `TaoMate-RefVSR` | `~1.6m` (`5s 480p`) / `~4.0m` (`5s 768p`) |
-| **`06_MiniMax_H3_Ultra_V2.1.json`** | **Ultra V2.1 (Recommended · Natural Film Pi-H3 1.5)** — Fixes Issue #1 over-baking with exact 4-step `Pi-H3 1.5 @ 1.0` (`euler`, `piflow_4step` DX grid, `shift 12/3`, `exclude_audio=False`, `480p`) + V3 `auto_adaptive_4x` (`distilled_1step_desmear`) Pass 2 + `auto` `1.6x` (`H3-Causal` > `TaoMate` > `LBH 3D`, `1376x768`) `turbo_1step_hd` Pass 3 (also supports `Silver DARE-TIES v3.1` / `LightX2V 8-Step` on `ER_SDE ODE` or 12-step Zero-Turbo Base + `block_cache`) | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `Pi-H3 1.5` + `H3-Causal` or `TaoMate-RefVSR` | `~1.5m` (`5s 480p`) / `~2.6m` (`5s 768p` calm) |
+| **`06_MiniMax_H3_Ultra_V2.1.json`** | **Ultra V2.1 (Recommended · TEL + Natural Film Pi-H3 1.5)** — Training-free **Text Encoder Looping (`TEL` `27..30 3x`, `preserve_rms=True`) + persistent Vision Cache** ON by default, optional **RAMP Ref Attention** (wired OFF for `0ms` overhead), exact 4-step `Pi-H3 1.5 @ 1.0` (`euler`, `piflow_4step`, `shift 12/3`, `exclude_audio=False`), V3 `auto_adaptive_4x` (`distilled_1step_desmear`), and `auto` `1.6x` (`H3-Causal` > `TaoMate` > `LBH 3D`, `1344x768`) `turbo_1step_hd` (supports optional `Silver DARE-TIES v3.1 @ 0.85` or `LightX2V-8s @ 0.75` Pass-3 anti-overbake split) | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `Pi-H3 1.5` + `H3-Causal` or `TaoMate-RefVSR` | `~1.5m` (`5s 480p`) / `~2.6m` (`3s–5s 768p`) |
+| **`07_MiniMax_H3_RefPack_RAMP_Studio.json`** | **RefPack + RAMP Studio (Multi-Ref & 360° Panoramas)** — Portable **Dual-Res `.safetensors` RefPacks** (pre-encoded draft + `1.03 MP` HD latents -> **`0.00s` VAE** in Pass 1 & Pass 3, BExplains v1 compatible), **`comfy-kitchen` RAMP (`dense_ck_key_bias`)** per-ref attention & backdrop suppression (un-warps 360° equirectangular rooms while locking `<Picture 1>` identity), `TEL` + persistent Vision Cache, and 3-pass V3 De-Smear + `H3-Causal 1.6x` HD | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `DopeRef` + `Pi-H3 1.5` + `H3-Causal` or `TaoMate-RefVSR` | `~3.4m` (`3s 768p` multi-ref, `0` Pass-1/3 VAE calls) |
 
 ---
 
@@ -130,6 +131,9 @@ All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_
 | **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** | Presets for Pass 1 (`piflow_4step`, `piflow_5step`, `turbo_5step`, `turbo_6step`, `turbo_8step`, `flashgen_5step`, `beta`, `dmad_6step`), Pass 2 (`distilled_1step_desmear`, `distilled_2step`), and Pass 3 (`turbo_1step_hd`, `turbo_2step_hd`, `taomate_1step`, `taomate_2step`, `distilled_1step_polish`, `openregen_ic_2step`) with automatic 0-step skip on calm clips. |
 | **`MiniMax H3 Temporal VAE Decode`** | Unloads DiT weights first, decodes `Sol-H3-VAE` or stock causal VAE with auto-chunking on long/HD clips, and recovers exact 24 fps frames via `hold_map`. |
 | **`MiniMax H3 Spatial Upsampler Loader (H3-Causal / TaoMate / LBH)`** | Loads `H3-Causal-Upsampler` (single-normalized streaming causal upsampler), `TaoMate-RefVSR-upsampler.safetensors`, or LBH 3D spatial checkpoints as a native `LATENT_UPSCALE_MODEL`. |
+| **`MiniMax H3 Text Encoder Loop (TEL)`** | Training-free Qwen3-VL-32B middle-layer looping (`27..30 3x`, `preserve_rms=True`, `text_only`, `0` extra VRAM via `comfy.model_prefetch`) for stronger causal motion & audio clarity, plus a persistent **Vision Cache** surviving 8 GB TE reloads. |
+| **`MiniMax H3 Ref Attention (RAMP)`** | Pass-scoped per-reference (`<Picture 1–3>`, `<Video 1>`, `<Audio 1>`) attention modulation and optional `<Picture>` border-backdrop suppression accelerated with fused **`comfy-kitchen` (`dense_ck_key_bias` / `spark_key_bias`)** (`8.14x` faster than widened SDPA). |
+| **`MiniMax H3 RefPack Encode / Load / Condition`** | Pre-encodes and saves portable Dual-Res `.safetensors` RefPacks (`draft` + `1.03 MP` HD latents, BExplains v1 compatible) to `models/h3_refpacks/` for `0.00s` Pass-1/Pass-3 VAE overhead, with `<Character>`/`<Location>` role aliases and 360° equirectangular panorama mode. |
 | **`MiniMax H3 OpenRegenerate-IC Prep`** | Native workflow bridge wiring the de-smeared Pass-2 latent into `minimax_refs` for OpenRegenerate-IC Pass 3 while locking Pass-1 stereo audio. |
 | **`MiniMax H3 Ref Token Prune (3D-RoPE Safe)`** | Training-free reference token pruner preserving exact 3D RoPE `position_ids` on video refs and 4+ image-ref stacks. |
 | **`MiniMax H3 DMAD Re-Noise Sampler`** | Stochastic `x0` re-noise sampler matching DMAD/DMD2 training. |
@@ -152,6 +156,8 @@ This project builds on work from the MiniMax H3 and Banodoco open-source communi
 - **CCP6** — [DopeRef](https://huggingface.co/CCP6/DopeRef) hybrid FL2VA/Ref2VA checkpoint used in workflow `05`.
 - **Comfy-Org** — Native MiniMax H3 core integration, `comfy_aimdo` Dynamic VRAM, `comfy-kitchen`, `BlockSparseAttention` (`Spark-Attn` / `Sol-Attn`), `MiniMaxH3ContextWindows`, and `Sol-H3-VAE` packaging.
 - **NVIDIA / NVlabs (`Efficient-Large-Model`)** and **slmonker** — [Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC) In-Context LoRA and ComfyUI conversion weights.
+- **WASasquatch** — [ramp-comfyui](https://github.com/WASasquatch/ramp-comfyui) (RAMP reference attention mass partitioning concept and MIT-licensed foundation; see [RAMP MIT License](LICENSES/RAMP-MIT.txt)).
+- **BExplains** — [ComfyUI-MiniMax-H3-RefPacks](https://github.com/BExplains/ComfyUI-MiniMax-H3-RefPacks) (`.safetensors` RefPack v1 interchange format and MIT-licensed concept; see [RefPacks MIT License](LICENSES/REFPACKS-MIT.txt)).
 - **Kijai**, **DeepBeepMeep**, **city96** (`ComfyUI-GGUF`), **rgthree** (`rgthree-comfy`), **Mamad8**, **ncrzy**, **Saganaki22**, **duckyshell**, **Alex240z**, **TK_999**, and the **Banodoco** Discord community for ecosystem nodes, testing, and feedback.
 
-The adapted LBH backbone code is covered by the [LBH MIT License](LICENSES/LBH-MIT.txt). Third-party model weights are distributed by their respective authors under their own licenses.
+Adapted third-party code is covered by its respective MIT licenses in [`LICENSES/`](LICENSES/) ([LBH](LICENSES/LBH-MIT.txt), [RAMP](LICENSES/RAMP-MIT.txt), [RefPacks](LICENSES/REFPACKS-MIT.txt)). Third-party model weights are distributed by their respective authors under their own licenses.

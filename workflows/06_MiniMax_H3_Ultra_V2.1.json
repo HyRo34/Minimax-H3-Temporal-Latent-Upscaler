@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 86,
-  "last_link_id": 93,
+  "last_node_id": 91,
+  "last_link_id": 95,
   "nodes": [
     {
       "id": 1,
@@ -40,7 +40,7 @@
           ]
         }
       ],
-      "title": "Mode Switch (OFF = T2V/I2V/FL2V · ON = Ref2V)",
+      "title": "Mode Switch (OFF = T2V/I2V/FL2V \u00b7 ON = Ref2V)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -88,7 +88,7 @@
           ]
         }
       ],
-      "title": "Pass 2 De-Smear (ON = Clean Fast Motion · OFF = Skip)",
+      "title": "Pass 2 De-Smear (ON = Clean Fast Motion \u00b7 OFF = Skip)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -134,7 +134,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Generative 768p HD (ON = 768p HD · OFF = 480p Fast)",
+      "title": "Pass 3 Generative 768p HD (ON = 768p HD \u00b7 OFF = 480p Fast)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -219,7 +219,7 @@
         "cnr_id": "comfy-core"
       },
       "widgets_values": [
-        "integrated_multimodal_description: [Shot 1] Photorealistic 35mm film cinematography at a sun-drenched concrete skatepark during late golden hour. A low-angle tracking camera glides inches above the warm sunlit concrete, framed tight in shallow depth of field on a young skateboarder's black canvas sneakers and worn maple skateboard deck rolling smoothly toward a five-step concrete stairset with a steel handrail. Long golden shadows stretch across the smooth concrete; warm backlight rims the skater's grey hoodie and dark jeans against dark silhouetted trees and a pale amber sky. [Shot 2] At 00:01.700, the skater pops the tail sharply off the top concrete edge and executes a clean kickflip down the five stairs—the skateboard rotates beneath his sneakers mid-air as the camera tilts smoothly upward and pulls back to a crisp wide shot, catching him absorbing the landing cleanly with bent knees and rolling away across the sunlit plaza.\n\noverall_soundscape: Crisp urethane skateboard wheels rolling over smooth concrete, a sharp wooden pop and snappy mid-air flip click, clean four-wheel landing slap, faint distant breeze through trees, natural outdoor acoustics."
+        "integrated_multimodal_description: [Shot 1] Photorealistic 35mm film cinematography at a sun-drenched concrete skatepark during late golden hour. A low-angle tracking camera glides inches above the warm sunlit concrete, framed tight in shallow depth of field on a young skateboarder's black canvas sneakers and worn maple skateboard deck rolling smoothly toward a five-step concrete stairset with a steel handrail. Long golden shadows stretch across the smooth concrete; warm backlight rims the skater's grey hoodie and dark jeans against dark silhouetted trees and a pale amber sky. [Shot 2] At 00:01.700, the skater pops the tail sharply off the top concrete edge and executes a clean kickflip down the five stairs\u2014the skateboard rotates beneath his sneakers mid-air as the camera tilts smoothly upward and pulls back to a crisp wide shot, catching him absorbing the landing cleanly with bent knees and rolling away across the sunlit plaza.\n\noverall_soundscape: Crisp urethane skateboard wheels rolling over smooth concrete, a sharp wooden pop and snappy mid-air flip click, clean four-wheel landing slap, faint distant breeze through trees, natural outdoor acoustics."
       ]
     },
     {
@@ -569,7 +569,7 @@
           ]
         }
       ],
-      "title": "★ YOUR LoRAs — Style / Character (Put LoRAs Here!)",
+      "title": "\u2605 YOUR LoRAs \u2014 Style / Character (Put LoRAs Here!)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -613,7 +613,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2.1 — Pi-H3 1.5 (4-Step pi-Flow) + V3 4× De-Smear + TaoMate HD\n- **Zero Over-Baking / Natural Skin**: Uses `minimax_pi_h3_1_5_4step_fl2va_pruned_rank_64_fp16` @ `1.0` (`all_passes`, `exclude_audio=False`) + **`euler` (FlowMatchEuler)** + **`piflow_4step` (`shift 12/3`)** on `DopeRef INT8`. Preserves natural skin pores, freckles, raindrops, crisp 2D anime ink lines, Ref2V `<Picture>` identity, and rich audio — zero waxy sheen.\n- **Pass 1 (`piflow_4step`, `~1.5–1.8 min` warm 5s `480p`)**: Official 4-step pi-Flow curve (exact DX grid `[0.99654, 0.96445, 0.89930, 0.69565, 0.0]`). Switch to `piflow_5step` for extra polish.\n- **Pass 2 V3 De-Smear (`~0.4–0.7 min` 5s)**: `auto_adaptive_4x` + `distilled_1step_desmear` (`[0.75, 0.0]`) clears fast-motion 4× VAE smear and auto-skips calm clips in `0` steps.\n- **Pass 3 Generative HD (ON by default)**: `TaoMate-RefVSR-upsampler 1.6×` (`1376×768` / `768×1376`) + HD Ref2V/I2V keyframe re-encoding + **`turbo_1step_hd` (`[0.72, 0.0]`)** (`~2.5–2.8 min` warm calm / `~4.5 min` full 3-pass action on 8 GB). Tip: include `No dialogue.` on silent prompts so Pi-H3 1.5 doesn't invent speech.\n- **Alternative Drop-Ins**: Swap Node 81 to `Silver DARE-TIES v3.1 Frobenius @ 0.85` (or `lightx2v_turbo_8step @ 0.75`) with `SamplerER_SDE (ODE, 3)` + `shift 6/3` + `turbo_5step`/`turbo_6step` for maximum extreme-action solidity, OR set Node 81 `passes_1 = pass2_and_pass3` + Node 23 `block_cache = balanced` + `beta 12 steps` for ~4.3 min Zero-Turbo Pure Base cinema mode.\n- **Put style/character LoRAs ONLY in the green `★ YOUR LoRAs` node** — leave the collapsed `INTERNAL` nodes alone."
+        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + H3-Causal HD\n- **Text Encoder Looping (`TEL` ON by default, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`, `+3\u20135s` TE, `0%` DiT overhead) with persistent **Vision Cache** across 8 GB reloads. Dramatically improves multi-beat motion & audio clarity with zero over-baking.\n- **Pass 1 (`piflow_4step`, `~1.2\u20131.5 min` warm 5s `480p`)**: Official 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`, `exclude_audio=False`). Preserves skin pores, freckles, crisp 2D ink, and `<Picture>` Ref2V identity.\n- **Optional RAMP Ref Attention (Node 91, OFF by default)**: Expand & enable for 360\u00b0 panoramas or multi-ref control (`dense_ck_key_bias` via `comfy-kitchen`, ~0s slowdown vs stock!). Keep `<Pic 1>` character at `1.0`, dial down over-constraining `<Pic 2>` room/360\u00b0 refs to `0.25 -> 0.15` + `ref_bg_suppress=0.50`.\n- **Pass 2 V3 De-Smear (`~0.4\u20130.7 min`)**: `auto_adaptive_4x` + `distilled_1step_desmear` clears fast-motion 4\u00d7 VAE smear and auto-skips calm clips in `0` steps.\n- **Pass 3 Generative HD (`~2.7\u20133.5 min` total)**: `H3-Causal-Upsampler` (`auto` prefers H3-Causal > TaoMate > LBH) `1.6\u00d7` (`1344\u00d7768`) + HD Ref2V re-encoding + `turbo_1step_hd` (`[0.72, 0.0]`).\n- **Anti-Overbake Pass-3 Upgrade (Optional)**: In Node 81, set `passes_1 = pass1_and_pass2` and load `Silver DARE-TIES v3.1 @ 0.85` (or `LightX2V-8s @ 0.75`) in `lora_2` (`pass3_only`) for zero bokeh crunch / speckles at 200% zoom.\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -999,7 +999,7 @@
           "links": []
         }
       ],
-      "title": "Ref Video (<Video 1> · 480p)",
+      "title": "Ref Video (<Video 1> \u00b7 480p)",
       "properties": {
         "Node name for S&R": "VHS_LoadVideo"
       },
@@ -1123,8 +1123,7 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            6,
-            14
+            94
           ]
         }
       ],
@@ -1346,7 +1345,8 @@
         true,
         "39-42, 49",
         true,
-        0.25
+        0.25,
+        ""
       ],
       "color": "#23384d",
       "bgcolor": "#1b2a3a"
@@ -1402,7 +1402,7 @@
           "slot_index": 0
         }
       ],
-      "title": "INTERNAL — Sigma Shift (Video 12 / Audio 3)",
+      "title": "INTERNAL \u2014 Sigma Shift (Video 12 / Audio 3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3SigmaShift"
       },
@@ -1555,16 +1555,11 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            34,
-            35,
-            46,
-            48,
-            74,
-            76
+            95
           ]
         }
       ],
-      "title": "INTERNAL AUTO — Engine LoRA (Pi-H3 1.5 4-Step @ 1.0)",
+      "title": "INTERNAL AUTO \u2014 Engine LoRA (Pi-H3 1.5 4-Step @ 1.0)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -1685,7 +1680,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — FL2VA Conditioning",
+      "title": "INTERNAL \u2014 FL2VA Conditioning",
       "properties": {
         "Node name for S&R": "MiniMaxH3ImageToVideo",
         "cnr_id": "comfy-core"
@@ -1870,7 +1865,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Ref2VA Conditioning (match)",
+      "title": "INTERNAL \u2014 Ref2VA Conditioning (match)",
       "properties": {
         "Node name for S&R": "MiniMaxH3ReferenceToVideo",
         "cnr_id": "comfy-core"
@@ -1964,7 +1959,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — 3D-RoPE Ref Token Prune (Video)",
+      "title": "INTERNAL \u2014 3D-RoPE Ref Token Prune (Video)",
       "properties": {
         "Node name for S&R": "MiniMaxH3RefPrune"
       },
@@ -2031,7 +2026,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Active Conditioning Switch",
+      "title": "INTERNAL \u2014 Active Conditioning Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2093,7 +2088,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Active Empty Latent Switch",
+      "title": "INTERNAL \u2014 Active Empty Latent Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2223,7 +2218,7 @@
           ]
         }
       ],
-      "title": "Pass 1 Schedule (piflow_4step · piflow_5step Max)",
+      "title": "Pass 1 Schedule (piflow_4step \u00b7 piflow_5step Max)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -2298,7 +2293,7 @@
           "links": []
         }
       ],
-      "title": "Pass 1 Sample — 4-Step Pi-H3 1.5 (FlowMatch Euler)",
+      "title": "Pass 1 Sample \u2014 4-Step Pi-H3 1.5 (FlowMatch Euler)",
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced",
         "cnr_id": "comfy-core"
@@ -2344,7 +2339,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 1 Guider",
+      "title": "INTERNAL \u2014 Pass 1 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -2391,7 +2386,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Shared Sampler (FlowMatch Euler)",
+      "title": "INTERNAL \u2014 Shared Sampler (FlowMatch Euler)",
       "properties": {
         "cnr_id": "comfy-core",
         "ver": "0.18.0",
@@ -2596,7 +2591,7 @@
         "",
         "auto"
       ],
-      "title": "Pass 2 — Adaptive 4x De-Smear (Zero Ghosting)"
+      "title": "Pass 2 \u2014 Adaptive 4x De-Smear (Zero Ghosting)"
     },
     {
       "id": 37,
@@ -2672,7 +2667,7 @@
           ]
         }
       ],
-      "title": "Pass 2 Schedule (1-Step V3 De-Smear · Auto-Skip Calm)",
+      "title": "Pass 2 Schedule (1-Step V3 De-Smear \u00b7 Auto-Skip Calm)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -2874,7 +2869,7 @@
           "links": []
         }
       ],
-      "title": "INTERNAL — Crop Motion Window",
+      "title": "INTERNAL \u2014 Crop Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3CropMotionWindow"
       },
@@ -2930,7 +2925,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Merge Motion Window",
+      "title": "INTERNAL \u2014 Merge Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3MergeMotionWindow"
       },
@@ -2977,7 +2972,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Guider",
+      "title": "INTERNAL \u2014 Pass 2 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -3022,7 +3017,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Empty Hold Map",
+      "title": "INTERNAL \u2014 Empty Hold Map",
       "properties": {
         "Node name for S&R": "PrimitiveString",
         "cnr_id": "comfy-core"
@@ -3083,7 +3078,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Latent Switch",
+      "title": "INTERNAL \u2014 Pass 2 Latent Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3145,7 +3140,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Cond Switch",
+      "title": "INTERNAL \u2014 Pass 2 Cond Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3208,7 +3203,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 2 Hold Map Switch",
+      "title": "INTERNAL \u2014 Pass 2 Hold Map Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3415,7 +3410,7 @@
         "",
         "auto"
       ],
-      "title": "Pass 3 — 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
+      "title": "Pass 3 \u2014 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
     },
     {
       "id": 49,
@@ -3491,7 +3486,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (turbo_1step_hd · or turbo_2step_hd Max)",
+      "title": "Pass 3 Schedule (turbo_1step_hd \u00b7 or turbo_2step_hd Max)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -3610,7 +3605,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Pass 3 Guider",
+      "title": "INTERNAL \u2014 Pass 3 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -3669,7 +3664,7 @@
           ]
         }
       ],
-      "title": "INTERNAL — Final Latent Switch (480p / 768p)",
+      "title": "INTERNAL \u2014 Final Latent Switch (480p / 768p)",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3988,6 +3983,138 @@
         "mp4",
         "auto"
       ]
+    },
+    {
+      "id": 90,
+      "type": "MiniMaxH3TextEncoderLoop",
+      "pos": [
+        940,
+        745
+      ],
+      "size": [
+        390,
+        34
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 94
+        }
+      ],
+      "outputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "links": [
+            6,
+            14
+          ]
+        }
+      ],
+      "title": "INTERNAL \u2014 Text Encoder Loop (TEL 27..30 3x + Vision Cache)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TextEncoderLoop"
+      },
+      "widgets_values": [
+        true,
+        27,
+        30,
+        2,
+        1.0,
+        true,
+        "text_only",
+        true
+      ],
+      "color": "#233",
+      "bgcolor": "#355"
+    },
+    {
+      "id": 91,
+      "type": "MiniMaxH3RefAttention",
+      "pos": [
+        940,
+        795
+      ],
+      "size": [
+        390,
+        34
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 95
+        },
+        {
+          "name": "pic1_mask",
+          "type": "MASK",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "pic2_mask",
+          "type": "MASK",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "pic3_mask",
+          "type": "MASK",
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            34,
+            35,
+            46,
+            48,
+            74,
+            76
+          ]
+        }
+      ],
+      "title": "OPTIONAL \u2014 RAMP Ref Attention (OFF \u00b7 Toggle ON for 360\u00b0 / Multi-Ref)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3RefAttention"
+      },
+      "widgets_values": [
+        false,
+        1.0,
+        1.0,
+        0.25,
+        0.15,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.25,
+        "multiplier",
+        "fast",
+        "pass1_only",
+        0.5,
+        "both",
+        1.0
+      ],
+      "color": "#322",
+      "bgcolor": "#533"
     }
   ],
   "links": [
@@ -4033,7 +4160,7 @@
     ],
     [
       6,
-      13,
+      90,
       0,
       17,
       0,
@@ -4097,7 +4224,7 @@
     ],
     [
       14,
-      13,
+      90,
       0,
       19,
       0,
@@ -4257,7 +4384,7 @@
     ],
     [
       34,
-      81,
+      91,
       0,
       33,
       0,
@@ -4265,7 +4392,7 @@
     ],
     [
       35,
-      81,
+      91,
       0,
       28,
       0,
@@ -4353,7 +4480,7 @@
     ],
     [
       46,
-      81,
+      91,
       0,
       37,
       0,
@@ -4369,7 +4496,7 @@
     ],
     [
       48,
-      81,
+      91,
       0,
       38,
       0,
@@ -4577,7 +4704,7 @@
     ],
     [
       74,
-      81,
+      91,
       0,
       49,
       0,
@@ -4593,7 +4720,7 @@
     ],
     [
       76,
-      81,
+      91,
       0,
       50,
       0,
@@ -4734,12 +4861,28 @@
       45,
       0,
       "VIDEO"
+    ],
+    [
+      94,
+      13,
+      0,
+      90,
+      0,
+      "CLIP"
+    ],
+    [
+      95,
+      81,
+      0,
+      91,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
     {
       "id": 1,
-      "title": "1. START HERE — Controls, Prompt & YOUR LoRAs",
+      "title": "1. START HERE \u2014 Controls, Prompt & YOUR LoRAs",
       "bounding": [
         20,
         15,
@@ -4804,7 +4947,7 @@
     },
     {
       "id": 6,
-      "title": "Input E: Ref Video (<Video 1> · 480p)",
+      "title": "Input E: Ref Video (<Video 1> \u00b7 480p)",
       "bounding": [
         520,
         1140,
@@ -4817,7 +4960,7 @@
     },
     {
       "id": 7,
-      "title": "2. Models, Pi-H3 1.5 Engine & Conditioning",
+      "title": "2. Models, TEL, Pi-H3 1.5 Engine & Conditioning",
       "bounding": [
         920,
         15,
@@ -4830,7 +4973,7 @@
     },
     {
       "id": 8,
-      "title": "PASS 1 · 4-STEP PI-H3 1.5 (480p · FLOWMATCH EULER)",
+      "title": "PASS 1 \u00b7 4-STEP PI-H3 1.5 (480p \u00b7 FLOWMATCH EULER)",
       "bounding": [
         1400,
         15,
@@ -4843,7 +4986,7 @@
     },
     {
       "id": 9,
-      "title": "PASS 2 · V3 ADAPTIVE 4× DE-SMEAR (AUTO-SKIP CALM)",
+      "title": "PASS 2 \u00b7 V3 ADAPTIVE 4\u00d7 DE-SMEAR (AUTO-SKIP CALM)",
       "bounding": [
         1860,
         15,
@@ -4856,7 +4999,7 @@
     },
     {
       "id": 10,
-      "title": "PASS 3 · 1.6× TAOMATE UPSAMPLER + NATURAL HD REFINE (768p)",
+      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / TAOMATE + NATURAL HD REFINE (768p)",
       "bounding": [
         2320,
         15,
