@@ -572,7 +572,7 @@
       ],
       "size": [
         430,
-        425
+        315
       ],
       "flags": {},
       "order": 9,
@@ -612,46 +612,6 @@
           "type": "COMBO",
           "widget": {
             "name": "ref_sparsity"
-          },
-          "link": null
-        },
-        {
-          "name": "bypass_lora",
-          "type": "COMBO",
-          "widget": {
-            "name": "bypass_lora"
-          },
-          "link": null
-        },
-        {
-          "name": "bypass_lora_strength",
-          "type": "FLOAT",
-          "widget": {
-            "name": "bypass_lora_strength"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_refiner_lora",
-          "type": "COMBO",
-          "widget": {
-            "name": "pass2_refiner_lora"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_refiner_strength",
-          "type": "FLOAT",
-          "widget": {
-            "name": "pass2_refiner_strength"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_max_sigma",
-          "type": "FLOAT",
-          "widget": {
-            "name": "pass2_max_sigma"
           },
           "link": null
         },
@@ -717,11 +677,6 @@
         10.0,
         8192,
         "exact_kv_and_rows",
-        "none",
-        1.0,
-        "none",
-        0.7,
-        0.9,
         "balanced",
         true,
         "39-42, 49",

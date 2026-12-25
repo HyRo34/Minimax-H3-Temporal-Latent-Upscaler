@@ -1238,7 +1238,7 @@
       ],
       "size": [
         390,
-        390
+        280
       ],
       "flags": {},
       "order": 19,
@@ -1278,46 +1278,6 @@
           "type": "COMBO",
           "widget": {
             "name": "ref_sparsity"
-          },
-          "link": null
-        },
-        {
-          "name": "bypass_lora",
-          "type": "COMBO",
-          "widget": {
-            "name": "bypass_lora"
-          },
-          "link": null
-        },
-        {
-          "name": "bypass_lora_strength",
-          "type": "FLOAT",
-          "widget": {
-            "name": "bypass_lora_strength"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_refiner_lora",
-          "type": "COMBO",
-          "widget": {
-            "name": "pass2_refiner_lora"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_refiner_strength",
-          "type": "FLOAT",
-          "widget": {
-            "name": "pass2_refiner_strength"
-          },
-          "link": null
-        },
-        {
-          "name": "pass2_max_sigma",
-          "type": "FLOAT",
-          "widget": {
-            "name": "pass2_max_sigma"
           },
           "link": null
         },
@@ -1382,11 +1342,6 @@
         20.0,
         16384,
         "text_and_audio",
-        "none",
-        1.0,
-        "none",
-        0.7,
-        0.9,
         "off",
         true,
         "39-42, 49",

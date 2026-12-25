@@ -634,12 +634,12 @@ class MiniMaxH3TemporalLatentUpscaler(MiniMaxH3LatentUpscaler):
 class _TaoMateSpatialResidual(nn.Module):
     """Depthwise-separable 2D spatial residual block used by TaoMate-RefVSR-upsampler."""
 
-    def __init__(self, width, operations):
+    def __init__(self, width, operations, dtype=None, device=None):
         super().__init__()
         self.depthwise = operations.Conv3d(
-            width, width, (1, 3, 3), padding=(0, 1, 1), groups=width
+            width, width, (1, 3, 3), padding=(0, 1, 1), groups=width, dtype=dtype, device=device
         )
-        self.pointwise = operations.Conv3d(width, width, 1)
+        self.pointwise = operations.Conv3d(width, width, 1, dtype=dtype, device=device)
 
     def forward(self, x):
         hw = max(1, int(x.shape[3]) * int(x.shape[4]))
@@ -686,7 +686,7 @@ class TaoMateSpatialLatentUpscaler(MiniMaxH3LatentUpscaler):
             dtype=dtype,
             operations=operations,
         )
-        self.spatial_residual = _TaoMateSpatialResidual(channels, operations)
+        self.spatial_residual = _TaoMateSpatialResidual(channels, operations, dtype=dtype)
         self.has_temporal = False
         self.has_phase = False
         self.has_deghost = False
@@ -700,13 +700,14 @@ class TaoMateSpatialLatentUpscaler(MiniMaxH3LatentUpscaler):
     def _run_taomate_blocks(self, blocks, x, emb):
         for block in blocks:
             if hasattr(block, "dwconv"):
-                h = F.silu(block.norm(x.float()), inplace=True)
+                h = F.silu(_fp32_group_norm(x, block.norm), inplace=True)
                 x.add_(block.pwconv(block.dwconv(h)))
             else:
-                h = F.silu(block.in_layers[0](x.float()), inplace=True)
+                h = F.silu(_fp32_group_norm(x, block.in_layers[0]), inplace=True)
                 h = _taomate_conv3d(block.in_layers[2], h)
                 scale, shift = block.emb_layers(emb)[:, :, None, None, None].chunk(2, 1)
-                h = block.out_norm(h.float()).mul_(1 + scale).add_(shift)
+                h = _fp32_group_norm(h, block.out_norm).float()
+                h = h.mul_(1 + scale.float()).add_(shift.float()).to(x.dtype)
                 x.add_(_taomate_conv3d(block.out_layers[2], F.silu(h, inplace=True)))
             del h
         return x
@@ -722,14 +723,251 @@ class TaoMateSpatialLatentUpscaler(MiniMaxH3LatentUpscaler):
         mean = x_f.new_tensor(LATENTS_MEAN).view(1, -1, 1, 1, 1)
         std = x_f.new_tensor(LATENTS_STD).view(1, -1, 1, 1, 1)
         x_f = (x_f - mean) / std
-        use_bf16 = x_f.is_cuda and torch.cuda.is_bf16_supported()
+        weight_dtype = self.conv_in.weight.dtype
+        use_bf16 = x_f.is_cuda and torch.cuda.is_bf16_supported() and weight_dtype == torch.float32
+        x_in = x_f if use_bf16 else x_f.to(dtype=weight_dtype)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-            emb = self.embed(x_f.new_tensor([[scale - 1.0]])).expand(x_f.shape[0], -1)
-            h = self._run_taomate_blocks(self.in_blocks, _taomate_conv3d(self.conv_in, x_f), emb)
+            emb = self.embed(x_in.new_tensor([[scale - 1.0]])).expand(x_in.shape[0], -1)
+            h = self._run_taomate_blocks(self.in_blocks, _taomate_conv3d(self.conv_in, x_in), emb)
             h = F.interpolate(h, size=size, mode="trilinear", align_corners=False)
             h = self._run_taomate_blocks(self.out_blocks, self.spatial_residual(h), emb)
-            out = _taomate_conv3d(self.conv_out, F.silu(self.norm_out(h.float()), inplace=True))
+            out = _taomate_conv3d(self.conv_out, F.silu(_fp32_group_norm(h, self.norm_out), inplace=True))
         return out.float() * std + mean
+
+    @torch.inference_mode()
+    def forward_temporal(
+        self,
+        x,
+        *,
+        target_hw=None,
+        spatial_scale=1.0,
+        ratio=1.0,
+        needs_temporal=False,
+        source_times=None,
+        target_times=None,
+        uniform_first=False,
+        uniform_times=None,
+        target_source_times=None,
+        t_embed_max=None,
+        rf_steps=None,
+        rf_seed=42,
+    ):
+        out_h, out_w = target_hw if target_hw is not None else (int(x.shape[3]), int(x.shape[4]))
+        out_t = len(target_times) if (needs_temporal and target_times is not None) else int(x.shape[2])
+        return self.forward(x, (out_t, out_h, out_w))
+
+
+class _H3CausalFourierScaleEmbedding2D(nn.Module):
+    """LBH v1 Fourier embedding of (scale_h, scale_w, tier - 1) used by H3-Causal-Upsampler."""
+
+    def __init__(self, embed_dim, num_frequencies=16, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
+        super().__init__()
+        self.num_frequencies = int(num_frequencies)
+        self.linear = nn.Sequential(
+            operations.Linear(6 * self.num_frequencies, embed_dim, dtype=dtype, device=device),
+            nn.SiLU(),
+            operations.Linear(embed_dim, embed_dim, dtype=dtype, device=device),
+        )
+
+    def forward(self, scale_h, scale_w, tier, device, dtype):
+        frequencies = 2.0 ** torch.arange(self.num_frequencies, device=device, dtype=torch.float32)
+        phases = torch.tensor(
+            [float(scale_h), float(scale_w), float(tier - 1)], device=device, dtype=torch.float32
+        )[:, None] * frequencies[None]
+        value = torch.cat((phases.sin(), phases.cos()), dim=1).reshape(1, -1)
+        return self.linear(value.to(dtype=dtype))
+
+
+class _H3CausalResBlockEmb(nn.Module):
+    """2D spatial residual block with AdaGN scale embedding for H3-Causal-Upsampler."""
+
+    def __init__(self, channels, embed_dim, dropout=0.1, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
+        super().__init__()
+        groups = min(32, channels)
+        self.in_layers = nn.Sequential(
+            operations.GroupNorm(groups, channels, dtype=dtype, device=device),
+            nn.SiLU(),
+            operations.Conv2d(channels, channels, 3, padding=1, dtype=dtype, device=device),
+        )
+        self.emb_layers = nn.Sequential(
+            nn.SiLU(),
+            operations.Linear(embed_dim, 2 * channels, dtype=dtype, device=device),
+        )
+        self.out_norm = operations.GroupNorm(groups, channels, dtype=dtype, device=device)
+        self.out_layers = nn.Sequential(
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            operations.Conv2d(channels, channels, 3, padding=1, dtype=dtype, device=device),
+        )
+
+    def forward(self, x, embedding):
+        h = self.in_layers(x)
+        affine = self.emb_layers(embedding).to(dtype=h.dtype)
+        scale, shift = affine[:, :, None, None].chunk(2, dim=1)
+        h = self.out_norm(h) * (1 + scale) + shift
+        return x + self.out_layers(h)
+
+
+class _H3CausalLatentResizer(nn.Module):
+    """Framewise 2D spatial encoder/decoder used inside H3-Causal-Upsampler."""
+
+    def __init__(
+        self,
+        in_channels=24,
+        channels=640,
+        blocks=12,
+        embed_dim=128,
+        num_frequencies=16,
+        dropout=0.1,
+        dtype=None,
+        device=None,
+        operations=comfy.ops.disable_weight_init,
+    ):
+        super().__init__()
+        self.embed = _H3CausalFourierScaleEmbedding2D(
+            embed_dim, num_frequencies=num_frequencies, dtype=dtype, device=device, operations=operations
+        )
+        self.conv_in = operations.Conv2d(in_channels, channels, 3, padding=1, dtype=dtype, device=device)
+        self.in_blocks = nn.ModuleList(
+            _H3CausalResBlockEmb(channels, embed_dim, dropout, dtype=dtype, device=device, operations=operations)
+            for _ in range(blocks)
+        )
+        self.out_blocks = nn.ModuleList(
+            _H3CausalResBlockEmb(channels, embed_dim, dropout, dtype=dtype, device=device, operations=operations)
+            for _ in range(blocks)
+        )
+        self.norm_out = operations.GroupNorm(min(32, channels), channels, dtype=dtype, device=device)
+        self.conv_out = operations.Conv2d(channels, in_channels, 3, padding=1, dtype=dtype, device=device)
+
+
+class _H3CausalTemporalConv(nn.Module):
+    """Strictly causal temporal depthwise+pointwise conv with per-call streaming history."""
+
+    def __init__(self, channels, history=4, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
+        super().__init__()
+        self.history = int(history)
+        self.norm = operations.GroupNorm(min(32, channels), channels, dtype=dtype, device=device)
+        self.dwconv = operations.Conv3d(
+            channels, channels, (self.history + 1, 1, 1), groups=channels, dtype=dtype, device=device
+        )
+        self.pwconv = operations.Conv3d(channels, channels, 1, dtype=dtype, device=device)
+
+    def forward_chunk(self, x, history):
+        batch, channels, frames, height, width = x.shape
+        tick = x.transpose(1, 2).reshape(batch * frames, channels, height, width)
+        tick = self.norm(tick).reshape(batch, frames, channels, height, width)
+        h = F.silu(tick.transpose(1, 2))
+        if history is None:
+            padded = F.pad(h, (0, 0, 0, 0, self.history, 0))
+        else:
+            padded = torch.cat((history, h), dim=2)
+        output = x + self.pwconv(self.dwconv(padded))
+        return output, padded[:, :, -self.history:].contiguous()
+
+
+class H3CausalSpatialLatentUpscaler(nn.Module):
+    """Native loader/runner for yunfengWu/H3_Causal_Upsampler (WillWu111/H3-Causal-Upsampler).
+
+    Operates directly on single-normalized ComfyUI MiniMax H3 video latents [B,24,T,H,W]
+    (no double-normalization), streams in constant-VRAM causal chunks, and supports both
+    exact 2x and arbitrary spatial scales (e.g. 1.6x) via FourierScaleEmbedding2D.
+    """
+
+    def __init__(
+        self,
+        in_channels=24,
+        channels=640,
+        blocks=12,
+        embed_dim=128,
+        num_frequencies=16,
+        history=4,
+        dropout=0.1,
+        chunk_size=5,
+        dtype=torch.float32,
+        device=None,
+        operations=comfy.ops.disable_weight_init,
+    ):
+        super().__init__()
+        self.resizer = _H3CausalLatentResizer(
+            in_channels=in_channels,
+            channels=channels,
+            blocks=blocks,
+            embed_dim=embed_dim,
+            num_frequencies=num_frequencies,
+            dropout=dropout,
+            dtype=dtype,
+            device=device,
+            operations=operations,
+        )
+        self.temporal_blocks = nn.ModuleList([
+            _H3CausalTemporalConv(channels, history=history, dtype=dtype, device=device, operations=operations),
+            _H3CausalTemporalConv(channels, history=history, dtype=dtype, device=device, operations=operations),
+        ])
+        self.channels = int(channels)
+        self.temporal_every = 2
+        self.temporal_calls = 2 * len(range(0, blocks, self.temporal_every))
+        self.chunk_size = int(chunk_size)
+        self.is_causal_streaming = True
+        self.has_temporal = False
+        self.has_phase = False
+        self.has_deghost = False
+        self.native_4x = False
+        self.max_t_embed = 1.0
+
+    def memory_required(self, shape, size):
+        chunk_t = min(self.chunk_size, max(1, int(size[0])))
+        hw = max(int(shape[-2]) * int(shape[-1]), int(size[-2]) * int(size[-1]))
+        return int(shape[0]) * self.channels * chunk_t * hw * 20 + 512 * 1024 * 1024
+
+    def _stage(self, x, embedding, batch, frames, layers, temporal, past, present):
+        for index, layer in enumerate(layers):
+            x = layer(x, embedding)
+            if index % self.temporal_every == 0:
+                _, channels, height, width = x.shape
+                sequence = x.reshape(batch, frames, channels, height, width).transpose(1, 2)
+                sequence, cache = temporal.forward_chunk(sequence, next(past))
+                present.append(cache)
+                x = sequence.transpose(1, 2).reshape(batch * frames, channels, height, width)
+        return x
+
+    def _run_chunk(self, x, target_hw, tier, histories):
+        batch, channels, frames, height, width = x.shape
+        embedding = self.resizer.embed(
+            target_hw[0] / height, target_hw[1] / width, tier, device=x.device, dtype=x.dtype
+        )
+        embedding = embedding.expand(batch * frames, -1)
+        h = x.transpose(1, 2).reshape(batch * frames, channels, height, width)
+        h = self.resizer.conv_in(h)
+        past = iter(histories)
+        present = []
+        h = self._stage(h, embedding, batch, frames, self.resizer.in_blocks, self.temporal_blocks[0], past, present)
+        h = F.interpolate(h, size=target_hw, mode="bilinear", align_corners=False)
+        h = self._stage(h, embedding, batch, frames, self.resizer.out_blocks, self.temporal_blocks[1], past, present)
+        h = self.resizer.conv_out(F.silu(self.resizer.norm_out(h)))
+        return h.reshape(batch, frames, channels, *target_hw).transpose(1, 2), tuple(present)
+
+    @torch.inference_mode()
+    def forward(self, x, size):
+        if x.ndim != 5 or x.shape[1] != 24:
+            raise ValueError("H3-Causal-Upsampler expects a MiniMax H3 video latent [B,24,T,H,W].")
+        out_t, out_h, out_w = int(size[0]), int(size[1]), int(size[2])
+        if tuple(x.shape[2:]) == (out_t, out_h, out_w):
+            return x
+        in_dtype = x.dtype
+        x_run = x.float()
+        if out_t != int(x_run.shape[2]):
+            x_run = F.interpolate(x_run, size=(out_t, int(x_run.shape[3]), int(x_run.shape[4])), mode="trilinear", align_corners=False)
+        weight_dtype = self.resizer.conv_in.weight.dtype
+        use_bf16 = x_run.is_cuda and torch.cuda.is_bf16_supported() and weight_dtype == torch.float32
+        if not use_bf16:
+            x_run = x_run.to(dtype=weight_dtype)
+        histories = (None,) * self.temporal_calls
+        outputs = []
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            for chunk in x_run.split(self.chunk_size, dim=2):
+                out_chunk, histories = self._run_chunk(chunk.contiguous(), (out_h, out_w), 1, histories)
+                outputs.append(out_chunk)
+        return torch.cat(outputs, dim=2).to(dtype=in_dtype)
 
     @torch.inference_mode()
     def forward_temporal(
@@ -765,7 +1003,8 @@ def load_resizer(checkpoint_path, device=None):
 
     sd = _strip_prefix(comfy.utils.load_torch_file(path_str, safe_load=True))
     fast_disk = comfy.storage.state_dict_fast_disk(sd)
-    dtype = sd["conv_in.weight"].dtype
+    is_h3_causal = "resizer.conv_in.weight" in sd and "temporal_blocks.0.dwconv.weight" in sd
+    dtype = sd["resizer.conv_in.weight"].dtype if is_h3_causal else sd["conv_in.weight"].dtype
     is_taomate = "spatial_residual.depthwise.weight" in sd
     has_temporal = "t_embed.0.weight" in sd
     has_phase = "in_phase_mlp.0.weight" in sd and "out_phase_mlp.0.weight" in sd
@@ -790,7 +1029,21 @@ def load_resizer(checkpoint_path, device=None):
     rf_lora_rank = int(sd["rf_in_loras.b0_in.down.weight"].shape[0]) if "rf_in_loras.b0_in.down.weight" in sd else int(meta.get("rf_lora_rank", "32"))
     rf_steps = int(meta.get("rf_steps", "2"))
     rf_sigma_init = float(meta.get("rf_sigma_init", "0.20"))
-    if is_taomate:
+    if is_h3_causal:
+        conv_in_w = sd["resizer.conv_in.weight"]
+        embed_w = sd["resizer.embed.linear.0.weight"]
+        dw_w = sd["temporal_blocks.0.dwconv.weight"]
+        model = H3CausalSpatialLatentUpscaler(
+            in_channels=int(conv_in_w.shape[1]),
+            channels=int(conv_in_w.shape[0]),
+            blocks=len({k.split(".")[2] for k in sd if k.startswith("resizer.in_blocks.") and ".in_layers." in k}),
+            embed_dim=int(embed_w.shape[0]),
+            num_frequencies=max(1, int(embed_w.shape[1]) // 6),
+            history=max(1, int(dw_w.shape[2]) - 1),
+            dtype=dtype,
+            operations=comfy.ops.disable_weight_init,
+        )
+    elif is_taomate:
         model = TaoMateSpatialLatentUpscaler(
             in_channels=sd["conv_in.weight"].shape[1],
             channels=sd["conv_in.weight"].shape[0],
@@ -888,6 +1141,7 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=No
     )
     if (
         not uniform_first
+        and not getattr(patcher.model, "is_causal_streaming", False)
         and (
             (out_t > 40 and out_t * out_hw[0] * out_hw[1] > 110_000)
             or would_evict_unet
@@ -902,6 +1156,8 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=No
             dtype=video.dtype,
             device=video.device,
         )
+        chunk_specs = []
+        max_chunk_mem = 0
         for c0 in range(0, out_t, chunk_core):
             c1 = min(out_t, c0 + chunk_core)
             w0 = max(0, c0 - halo)
@@ -923,129 +1179,86 @@ def expand_video(video, target_tokens, ratio, checkpoint_path, device, motion=No
                 # Spatial-only 1-to-1 chunking: source indices must match output window [w0:w1]
                 # exactly so keep_start = c0 - w0 never shifts frames across chunk boundaries.
                 s0, s1 = w0, w1
-            sub_src = source_times[s0:s1]
-            sub_vid = video[:, :, s0:s1]
-            sub_out = _expand_video_single(
-                sub_vid,
-                patcher=patcher,
-                dtype=dtype,
-                target_hw=target_hw,
-                spatial_scale=spatial_scale,
-                ratio=ratio,
-                needs_temporal=needs_temporal,
-                source_times=sub_src,
-                target_times=sub_targets,
-                uniform_first=False,
-                uniform_times=None,
-                target_source_times=None,
-                t_embed_max=t_embed_max,
-                rf_steps=rf_steps,
-                rf_seed=rf_seed,
+            chunk_specs.append((c0, c1, w0, w1, s0, s1, sub_targets))
+            c_shape = (video.shape[0], video.shape[1], s1 - s0, video.shape[3], video.shape[4])
+            max_chunk_mem = max(
+                max_chunk_mem,
+                int(patcher.model.memory_required(c_shape, (w1 - w0, out_hw[0], out_hw[1]))),
             )
-            if int(sub_out.shape[2]) != (w1 - w0):
-                raise RuntimeError(
-                    f"Chunked expand_video produced {sub_out.shape[2]} tokens for window [{w0}:{w1}]."
-                )
-            keep_start = c0 - w0
-            keep_end = keep_start + (c1 - c0)
-            out_buf[:, :, c0:c1] = sub_out[:, :, keep_start:keep_end]
-            del sub_out
-        return out_buf
 
-    return _expand_video_single(
-        video,
-        patcher=patcher,
-        dtype=dtype,
-        target_hw=target_hw,
-        spatial_scale=spatial_scale,
-        ratio=ratio,
-        needs_temporal=needs_temporal,
-        source_times=source_times,
-        target_times=target_times,
-        uniform_first=uniform_first,
-        uniform_times=uniform_times,
-        target_source_times=target_source_times,
-        t_embed_max=t_embed_max,
-        rf_steps=rf_steps,
-        rf_seed=rf_seed,
-    )
+        def _run_chunks(dev):
+            for c0, c1, w0, w1, s0, s1, sub_targets in chunk_specs:
+                sub_vid = video[:, :, s0:s1].to(device=dev, dtype=dtype)
+                sub_out = patcher.model.forward_temporal(
+                    sub_vid,
+                    target_hw=target_hw,
+                    spatial_scale=spatial_scale,
+                    ratio=ratio,
+                    needs_temporal=needs_temporal,
+                    source_times=source_times[s0:s1],
+                    target_times=sub_targets,
+                    uniform_first=False,
+                    uniform_times=None,
+                    target_source_times=None,
+                    t_embed_max=t_embed_max,
+                    rf_steps=rf_steps,
+                    rf_seed=rf_seed,
+                )
+                if int(sub_out.shape[2]) != (w1 - w0):
+                    raise RuntimeError(
+                        f"Chunked expand_video produced {sub_out.shape[2]} tokens for window [{w0}:{w1}]."
+                    )
+                keep_start = c0 - w0
+                keep_end = keep_start + (c1 - c0)
+                out_buf[:, :, c0:c1] = sub_out[:, :, keep_start:keep_end].to(video)
+                del sub_vid, sub_out
+            return out_buf
+
+        return _run_with_resizer(patcher, max_chunk_mem, _run_chunks)
+
+    def _run_single(dev):
+        x = video.to(device=dev, dtype=dtype)
+        out = patcher.model.forward_temporal(
+            x,
+            target_hw=target_hw,
+            spatial_scale=spatial_scale,
+            ratio=ratio,
+            needs_temporal=needs_temporal,
+            source_times=source_times,
+            target_times=target_times,
+            uniform_first=uniform_first,
+            uniform_times=uniform_times,
+            target_source_times=target_source_times,
+            t_embed_max=t_embed_max,
+            rf_steps=rf_steps,
+            rf_seed=rf_seed,
+        )
+        result = out.to(video)
+        del x, out
+        return result
+
+    return _run_with_resizer(patcher, int(full_mem_req), _run_single)
 
 
 @torch.no_grad()
-def _expand_video_single(
-    video,
-    *,
-    patcher,
-    dtype,
-    target_hw,
-    spatial_scale,
-    ratio,
-    needs_temporal,
-    source_times,
-    target_times,
-    uniform_first,
-    uniform_times,
-    target_source_times,
-    t_embed_max,
-    rf_steps=None,
-    rf_seed=42,
-):
-    out_t = len(target_times) if needs_temporal else video.shape[2]
-    out_hw = target_hw if target_hw is not None else (video.shape[3], video.shape[4])
-    mem_req = patcher.model.memory_required(video.shape, (out_t, out_hw[0], out_hw[1]))
+def _run_with_resizer(patcher, mem_req, run_fn):
+    """Run resizer on GPU via zero-evict fast path if VRAM allows, else ComfyUI load_models_gpu, always offloading cleanly."""
     load_dev = patcher.load_device
-    # Fast zero-evict path: if the tiny (~136 MB) resizer + activations fit in currently free VRAM,
-    # run it directly and immediately move it back to CPU without calling load_models_gpu (which
-    # would otherwise evict a 21 GB MiniMax H3 diffusion model and add an 18-35s Pass-2 reload).
     model_bytes = getattr(patcher, "size", 0) or (256 * 1024 * 1024)
     needed_bytes = int(mem_req) + int(model_bytes) + 256 * 1024 * 1024
     if load_dev.type == "cuda" and comfy.model_management.get_free_memory(load_dev) >= needed_bytes:
         try:
             patcher.model.to(load_dev)
-            x = video.to(device=load_dev, dtype=dtype)
-            out = patcher.model.forward_temporal(
-                x,
-                target_hw=target_hw,
-                spatial_scale=spatial_scale,
-                ratio=ratio,
-                needs_temporal=needs_temporal,
-                source_times=source_times,
-                target_times=target_times,
-                uniform_first=uniform_first,
-                uniform_times=uniform_times,
-                target_source_times=target_source_times,
-                t_embed_max=t_embed_max,
-                rf_steps=rf_steps,
-                rf_seed=rf_seed,
-            )
-            result = out.to(video)
-            del x, out
-            patcher.model.to(patcher.offload_device)
-            torch.cuda.empty_cache()
-            return result
+            return run_fn(load_dev)
         except torch.OutOfMemoryError:
+            pass
+        finally:
             patcher.model.to(patcher.offload_device)
             torch.cuda.empty_cache()
-    comfy.model_management.load_models_gpu([patcher], memory_required=mem_req)
 
-    x = video.to(device=patcher.load_device, dtype=dtype)
-    out = patcher.model.forward_temporal(
-        x,
-        target_hw=target_hw,
-        spatial_scale=spatial_scale,
-        ratio=ratio,
-        needs_temporal=needs_temporal,
-        source_times=source_times,
-        target_times=target_times,
-        uniform_first=uniform_first,
-        uniform_times=uniform_times,
-        target_source_times=target_source_times,
-        t_embed_max=t_embed_max,
-        rf_steps=rf_steps,
-        rf_seed=rf_seed,
-    )
-    result = out.to(video)
-    del x, out
-    comfy.model_management.unload_model_and_clones(patcher)
-    comfy.model_management.soft_empty_cache()
-    return result
+    comfy.model_management.load_models_gpu([patcher], memory_required=mem_req)
+    try:
+        return run_fn(patcher.load_device)
+    finally:
+        comfy.model_management.unload_model_and_clones(patcher)
+        comfy.model_management.soft_empty_cache()

@@ -60,7 +60,7 @@ V3 is trained across landscape, `9:16` portrait, and `1:1` square clips. On fram
 1. **Score motion in latent space** Every 17-frame block is scored directly from the Pass-1 latent with automatic hard-cut filtering. Calm blocks stay `1x`, moderate motion gets `2x`, fast action gets `3x`, and extreme bursts get single-pass `4x`.
 2. **Expand only fast bursts** V3 expands the fast blocks in `~1–10s` and maps Pass-1 audio and keyframes onto the dilated timeline.
 3. **Crop and de-smear Pass 2** `MiniMax H3 Crop Motion Window` slices out only the active burst (+1 untouched 17-frame anchor block on each side). Pass 2 repairs just that window in 1–2 steps (`distilled_1step_desmear` or `distilled_2step`) and merges it back. Calm clips skip Pass 2 in `0` steps.
-4. **Optional Pass-3 HD Spatial Polish** Decoupled **TaoMate-RefVSR** or **LBH 3D** spatial upscaling upgrades `384p`/`480p` to `768p`, `1088p`, or up to `4.0x`, re-encoding I2V/FL2V keyframes and Ref2V images at true target resolution.
+4. **Optional Pass-3 HD Spatial Polish** Decoupled **H3-Causal-Upsampler**, **TaoMate-RefVSR**, or **LBH 3D** spatial upscaling upgrades `384p`/`480p` to `768p`, `1088p`, or up to `4.0x`, re-encoding I2V/FL2V keyframes and Ref2V images at true target resolution.
 5. **Exact 24 fps decode** `MiniMax H3 Temporal VAE Decode` unloads the DiT first for smooth `Sol-H3-VAE` or stock causal VAE decoding, recovers the exact original frame count via `hold_map`, and muxes untouched Pass-1 stereo audio.
 
 ---
@@ -76,7 +76,7 @@ All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_
 | **`03_MiniMax_H3_Ultra_Quality.json`** | Max-fidelity Hybrid-DMAD 3-pass HD (`TaoMate-RefVSR` + `taomate_2step`, `1088p`/up to `4x` ready) | Core + `ComfyUI-GGUF` + `rgthree` + TaoMate or LBH upsampler | `~145–210s` (`3s 768p`) |
 | **`04_MiniMax_H3_Temporal_OpenRegenerate_IC.json`** | **OpenRegenerate-IC + V3 De-Smear** for maximum face, eye, and text fidelity (`10s+` & `1088p` safe) | Core + `ComfyUI-GGUF` + `rgthree` + Open-H3-Regenerate-2K-IC LoRA | `~195–235s` (`3s 768p`) |
 | **`05_MiniMax_H3_Ultra_V2.json`** | **Ultra V2 (FlashGen)** — 5-step `FlashGen @ 0.95` (`euler`, `480p`) + V3 `auto_adaptive_4x` Pass 2 + `TaoMate 1.6x` (`1376x768`) `taomate_1step` Pass 3 with lazy Pass-2/3 toggles and one `★ YOUR LoRAs` box | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `FlashGen` + `TaoMate-RefVSR` | `~1.6m` (`5s 480p`) / `~4.0m` (`5s 768p`) |
-| **`06_MiniMax_H3_Ultra_V2.1.json`** | **Ultra V2.1 (Recommended · Natural Film Pi-H3 1.5)** — Fixes Issue #1 over-baking with exact 4-step `Pi-H3 1.5 @ 1.0` (`euler`, `piflow_4step` DX grid, `shift 12/3`, `exclude_audio=False`, `480p`) + V3 `auto_adaptive_4x` (`distilled_1step_desmear`) Pass 2 + `TaoMate 1.6x` (`1376x768`) `turbo_1step_hd` Pass 3 (also supports `Silver DARE-TIES v3.1` / `LightX2V 8-Step` on `ER_SDE ODE` or 12-step Zero-Turbo Base + `block_cache`) | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `Pi-H3 1.5` + `TaoMate-RefVSR` | `~1.5m` (`5s 480p`) / `~2.6m` (`5s 768p` calm) |
+| **`06_MiniMax_H3_Ultra_V2.1.json`** | **Ultra V2.1 (Recommended · Natural Film Pi-H3 1.5)** — Fixes Issue #1 over-baking with exact 4-step `Pi-H3 1.5 @ 1.0` (`euler`, `piflow_4step` DX grid, `shift 12/3`, `exclude_audio=False`, `480p`) + V3 `auto_adaptive_4x` (`distilled_1step_desmear`) Pass 2 + `auto` `1.6x` (`H3-Causal` > `TaoMate` > `LBH 3D`, `1376x768`) `turbo_1step_hd` Pass 3 (also supports `Silver DARE-TIES v3.1` / `LightX2V 8-Step` on `ER_SDE ODE` or 12-step Zero-Turbo Base + `block_cache`) | Core + `ComfyUI-GGUF` (`Q4_K_M`) + `rgthree` + `VHS` + `DopeRef` + `Pi-H3 1.5` + `H3-Causal` or `TaoMate-RefVSR` | `~1.5m` (`5s 480p`) / `~2.6m` (`5s 768p` calm) |
 
 ---
 
@@ -92,7 +92,7 @@ All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_
    ComfyUI/models/h3_temporal_models/minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors
    ```
    *(Optional experimental RF checkpoint `minimax_h3_temporal_upscaler_4x_desmear_v3b_rf_exp_bf16.safetensors` goes in the same folder.)*
-3. **Spatial upscaler (recommended for `768p`–`4x` Pass 3)** Place `TaoMate-RefVSR-upsampler.safetensors` (default in workflows `03`, `05`, & `06`) and/or `minimax_h3_latent_upscaler_3d_fp16.safetensors` ([LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler)) in:
+3. **Spatial upscaler (recommended for `768p`–`4x` Pass 3)** Place [`yunfengWu/H3_Causal_Upsampler`](https://huggingface.co/yunfengWu/H3_Causal_Upsampler) (`H3-Causal-Upsampler/model.safetensors` or renamed `h3_causal_upsampler.safetensors` — preferred by `spatial_checkpoint = auto`), `TaoMate-RefVSR-upsampler.safetensors`, and/or `minimax_h3_latent_upscaler_3d_fp16.safetensors` ([LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler)) in:
    ```text
    ComfyUI/models/latent_upscale_models/
    ```
@@ -123,13 +123,13 @@ All six workflows live in [`workflows/`](workflows/) and default to `minimax_h3_
 
 | Node | Role |
 | --- | --- |
-| **`MiniMax H3 Temporal Upscaler (De-Smear)`** | Latent motion detector (`1x/2x/3x/4x` + hard-cut filter), V3/V2/V1/stock temporal upscaling, optional `1.05x–4.0x` spatial upscaling (TaoMate or LBH), HD I2V/FL2V & Ref2V keyframe re-encoding, optional `rf_steps` for V3-B, and synced `guide_latent` dilation. |
+| **`MiniMax H3 Temporal Upscaler (De-Smear)`** | Latent motion detector (`1x/2x/3x/4x` + hard-cut filter), V3/V2/V1/stock temporal upscaling, optional `1.05x–4.0x` spatial upscaling (`H3-Causal`, `TaoMate`, or `LBH`), HD I2V/FL2V & Ref2V keyframe re-encoding, optional `rf_steps` for V3-B, and synced `guide_latent` dilation. |
 | **`MiniMax H3 Fast Patch (Shared Pass 1 & 2)`** | Shared `MODEL` wire across Pass 1, 2, and 3, Pass-1 dense quality guard (`<=24K` tokens dense), Chunked SwiGLU MLP, Spark/Sol/SLA attention, 0-VRAM Diffusion Cache, and 8 GB Auto-OOM Guard. |
 | **`MiniMax H3 Multi-Bypass LoRA Stack`** | Stacks up to 4 Bypass LoRAs with per-slot pass and sigma-band scopes, `exclude_audio = True` by default, per-pass VRAM load/evict, and fast in-place `addmm_`. |
 | **`MiniMax H3 Crop Motion Window` & `Merge Motion Window`** | Slices localized motion bursts (+17f anchor handles) with matching conditioning and guide latents, then stitches Pass-2 repairs seamlessly back into the full clip. |
 | **`MiniMax H3 Pass-2 Schedule (Auto-Skip)`** | Presets for Pass 1 (`piflow_4step`, `piflow_5step`, `turbo_5step`, `turbo_6step`, `turbo_8step`, `flashgen_5step`, `beta`, `dmad_6step`), Pass 2 (`distilled_1step_desmear`, `distilled_2step`), and Pass 3 (`turbo_1step_hd`, `turbo_2step_hd`, `taomate_1step`, `taomate_2step`, `distilled_1step_polish`, `openregen_ic_2step`) with automatic 0-step skip on calm clips. |
 | **`MiniMax H3 Temporal VAE Decode`** | Unloads DiT weights first, decodes `Sol-H3-VAE` or stock causal VAE with auto-chunking on long/HD clips, and recovers exact 24 fps frames via `hold_map`. |
-| **`MiniMax H3 Spatial Upsampler Loader (TaoMate / LBH)`** | Loads `TaoMate-RefVSR-upsampler.safetensors` or LBH 3D spatial checkpoints as a native `LATENT_UPSCALE_MODEL`. |
+| **`MiniMax H3 Spatial Upsampler Loader (H3-Causal / TaoMate / LBH)`** | Loads `H3-Causal-Upsampler` (single-normalized streaming causal upsampler), `TaoMate-RefVSR-upsampler.safetensors`, or LBH 3D spatial checkpoints as a native `LATENT_UPSCALE_MODEL`. |
 | **`MiniMax H3 OpenRegenerate-IC Prep`** | Native workflow bridge wiring the de-smeared Pass-2 latent into `minimax_refs` for OpenRegenerate-IC Pass 3 while locking Pass-1 stereo audio. |
 | **`MiniMax H3 Ref Token Prune (3D-RoPE Safe)`** | Training-free reference token pruner preserving exact 3D RoPE `position_ids` on video refs and 4+ image-ref stacks. |
 | **`MiniMax H3 DMAD Re-Noise Sampler`** | Stochastic `x0` re-noise sampler matching DMAD/DMD2 training. |
@@ -144,6 +144,7 @@ This project builds on work from the MiniMax H3 and Banodoco open-source communi
 - **MiniMax** — [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) audio-video DiT architecture and 3D VAE.
 - **George0667** — [MiniMax_Temporal_Upscaler](https://huggingface.co/George0667/MiniMax_Temporal_Upscaler) base temporal v2 checkpoint (`CC BY-NC 4.0`) that V1, V2, and V3 fine-tunes build upon.
 - **LBH-123-AI** — [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) and [Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) 3D spatial latent upscaler architecture and weights ([MIT license](LICENSES/LBH-MIT.txt)).
+- **yunfengWu / WillWu111** — [H3_Causal_Upsampler](https://huggingface.co/yunfengWu/H3_Causal_Upsampler) ([GitHub](https://github.com/WillWu111/H3-Causal-Upsampler)) streaming causal H3 spatial latent upscaler architecture and weights.
 - **TaoMate** — `TaoMate-RefVSR-upsampler` 512-ch spatial residual latent upscaler and LoRA.
 - **MATLOWAI** — [ComfyUI-MAINodes](https://github.com/matlowai/ComfyUI-MAINodes) (Motion Lab, De-RoPE concept, timeline and frame-hold recovery).
 - **silveroxides (S1LV3RC01N)** — [ComfyUI-UtilsCollection](https://github.com/silveroxides/ComfyUI-UtilsCollection), `convert_to_quant` (`int8_convrot`), DMAD Re-Noise, and Sigma-Phase Diffusion Cache concepts.
