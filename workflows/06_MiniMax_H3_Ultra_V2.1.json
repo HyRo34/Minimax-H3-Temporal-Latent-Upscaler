@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 91,
-  "last_link_id": 95,
+  "last_node_id": 97,
+  "last_link_id": 118,
   "nodes": [
     {
       "id": 1,
@@ -1170,7 +1170,8 @@
             7,
             19,
             69,
-            87
+            87,
+            102
           ]
         }
       ],
@@ -1215,7 +1216,8 @@
           "type": "VAE",
           "links": [
             20,
-            90
+            90,
+            103
           ]
         }
       ],
@@ -1397,7 +1399,8 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            3
+            3,
+            106
           ],
           "slot_index": 0
         }
@@ -2020,9 +2023,7 @@
           "name": "output",
           "type": "CONDITIONING",
           "links": [
-            36,
-            43,
-            62
+            100
           ]
         }
       ],
@@ -2084,7 +2085,8 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            41
+            41,
+            101
           ]
         }
       ],
@@ -2283,7 +2285,7 @@
           "links": [
             42,
             59,
-            89
+            108
           ]
         },
         {
@@ -2326,7 +2328,7 @@
           "localized_name": "conditioning",
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 36
+          "link": 96
         }
       ],
       "outputs": [
@@ -2423,7 +2425,7 @@
           "localized_name": "conditioning",
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 43
+          "link": 97
         },
         {
           "localized_name": "checkpoint",
@@ -3111,7 +3113,7 @@
           "name": "on_false",
           "shape": 7,
           "type": "CONDITIONING",
-          "link": 62
+          "link": 98
         },
         {
           "localized_name": "on_true",
@@ -3745,7 +3747,7 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            91
+            111
           ]
         }
       ],
@@ -3779,7 +3781,7 @@
           "localized_name": "samples",
           "name": "samples",
           "type": "LATENT",
-          "link": 89
+          "link": 110
         },
         {
           "localized_name": "vae",
@@ -3794,7 +3796,7 @@
           "name": "AUDIO",
           "type": "AUDIO",
           "links": [
-            92
+            113
           ]
         }
       ],
@@ -3824,14 +3826,14 @@
           "localized_name": "images",
           "name": "images",
           "type": "IMAGE",
-          "link": 91
+          "link": 116
         },
         {
           "localized_name": "audio",
           "name": "audio",
           "shape": 7,
           "type": "AUDIO",
-          "link": 92
+          "link": 117
         },
         {
           "localized_name": "fps",
@@ -4115,6 +4117,326 @@
       ],
       "color": "#322",
       "bgcolor": "#533"
+    },
+    {
+      "id": 92,
+      "type": "LoadVideo",
+      "pos": [
+        1420,
+        930
+      ],
+      "size": [
+        370,
+        90
+      ],
+      "flags": {},
+      "order": 100,
+      "mode": 4,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            99
+          ]
+        }
+      ],
+      "title": "OPTIONAL \u2014 Previous Clip to Extend (Un-bypass to Extend)",
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "widgets_values": [
+        ""
+      ]
+    },
+    {
+      "id": 93,
+      "type": "GetVideoComponents",
+      "pos": [
+        1420,
+        1045
+      ],
+      "size": [
+        370,
+        105
+      ],
+      "flags": {},
+      "order": 101,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 99
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            104,
+            114
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            105,
+            115
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": []
+        }
+      ],
+      "title": "INTERNAL \u2014 Extract Clip Frames & Audio (Un-bypass with LoadVideo)",
+      "properties": {
+        "Node name for S&R": "GetVideoComponents"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 94,
+      "type": "MiniMaxH3SeamlessExtendPrepare",
+      "pos": [
+        1420,
+        1175
+      ],
+      "size": [
+        370,
+        210
+      ],
+      "flags": {},
+      "order": 102,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 100
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "link": 101
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 102
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "shape": 7,
+          "link": 103
+        },
+        {
+          "name": "prev_images",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 104
+        },
+        {
+          "name": "prev_audio",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": 105
+        }
+      ],
+      "outputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "links": [
+            96,
+            97,
+            98,
+            107
+          ]
+        },
+        {
+          "name": "overlap_count",
+          "type": "INT",
+          "links": [
+            109,
+            112
+          ]
+        },
+        {
+          "name": "tail_images",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "tail_audio",
+          "type": "AUDIO",
+          "links": []
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "title": "\u2605 Seamless Extend Prepare (22f Motion + Audio Overlap)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SeamlessExtendPrepare"
+      },
+      "widgets_values": [
+        false,
+        "22 (0.92s \u00b7 Smooth Motion + Audio)",
+        true,
+        24.0
+      ]
+    },
+    {
+      "id": 95,
+      "type": "MiniMaxH3AudioRefine",
+      "pos": [
+        1420,
+        675
+      ],
+      "size": [
+        370,
+        225
+      ],
+      "flags": {},
+      "order": 103,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 106
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 107
+        },
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 108
+        },
+        {
+          "name": "preserve_head_frames",
+          "type": "INT",
+          "shape": 7,
+          "link": 109
+        }
+      ],
+      "outputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "links": [
+            110
+          ]
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "title": "\u2605 AudioRefine \u2014 Pure-Base 12s Audio (0px Video Change)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3AudioRefine"
+      },
+      "widgets_values": [
+        false,
+        12,
+        1.0,
+        3.0,
+        "euler",
+        "beta",
+        0,
+        true
+      ]
+    },
+    {
+      "id": 96,
+      "type": "MiniMaxH3SeamlessExtendStitch",
+      "pos": [
+        2800,
+        775
+      ],
+      "size": [
+        350,
+        215
+      ],
+      "flags": {},
+      "order": 104,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "new_images",
+          "type": "IMAGE",
+          "link": 111
+        },
+        {
+          "name": "overlap_frames",
+          "type": "INT",
+          "link": 112
+        },
+        {
+          "name": "new_audio",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": 113
+        },
+        {
+          "name": "prev_images",
+          "type": "IMAGE",
+          "shape": 7,
+          "link": 114
+        },
+        {
+          "name": "prev_audio",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": 115
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            116
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            117
+          ]
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "title": "\u2605 Seamless Extend Stitch (Seam Color Match + Audio Crossfade)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SeamlessExtendStitch"
+      },
+      "widgets_values": [
+        "full_stitched_clip",
+        true,
+        4,
+        60,
+        24.0
+      ]
     }
   ],
   "links": [
@@ -4399,14 +4721,6 @@
       "MODEL"
     ],
     [
-      36,
-      21,
-      0,
-      28,
-      1,
-      "CONDITIONING"
-    ],
-    [
       37,
       31,
       0,
@@ -4453,14 +4767,6 @@
       36,
       0,
       "LATENT"
-    ],
-    [
-      43,
-      21,
-      0,
-      36,
-      1,
-      "CONDITIONING"
     ],
     [
       44,
@@ -4605,14 +4911,6 @@
       85,
       2,
       "BOOLEAN"
-    ],
-    [
-      62,
-      21,
-      0,
-      85,
-      0,
-      "CONDITIONING"
     ],
     [
       63,
@@ -4823,36 +5121,12 @@
       "STRING"
     ],
     [
-      89,
-      62,
-      0,
-      42,
-      0,
-      "LATENT"
-    ],
-    [
       90,
       15,
       0,
       42,
       1,
       "VAE"
-    ],
-    [
-      91,
-      41,
-      0,
-      44,
-      0,
-      "IMAGE"
-    ],
-    [
-      92,
-      42,
-      0,
-      44,
-      1,
-      "AUDIO"
     ],
     [
       93,
@@ -4877,6 +5151,182 @@
       91,
       0,
       "MODEL"
+    ],
+    [
+      96,
+      94,
+      0,
+      28,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      97,
+      94,
+      0,
+      36,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      98,
+      94,
+      0,
+      85,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      99,
+      92,
+      0,
+      93,
+      0,
+      "VIDEO"
+    ],
+    [
+      100,
+      21,
+      0,
+      94,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      101,
+      22,
+      0,
+      94,
+      1,
+      "LATENT"
+    ],
+    [
+      102,
+      14,
+      0,
+      94,
+      2,
+      "VAE"
+    ],
+    [
+      103,
+      15,
+      0,
+      94,
+      3,
+      "VAE"
+    ],
+    [
+      104,
+      93,
+      0,
+      94,
+      4,
+      "IMAGE"
+    ],
+    [
+      105,
+      93,
+      1,
+      94,
+      5,
+      "AUDIO"
+    ],
+    [
+      106,
+      55,
+      0,
+      95,
+      0,
+      "MODEL"
+    ],
+    [
+      107,
+      94,
+      0,
+      95,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      108,
+      62,
+      0,
+      95,
+      2,
+      "LATENT"
+    ],
+    [
+      109,
+      94,
+      1,
+      95,
+      3,
+      "INT"
+    ],
+    [
+      110,
+      95,
+      0,
+      42,
+      0,
+      "LATENT"
+    ],
+    [
+      111,
+      41,
+      0,
+      96,
+      0,
+      "IMAGE"
+    ],
+    [
+      112,
+      94,
+      1,
+      96,
+      1,
+      "INT"
+    ],
+    [
+      113,
+      42,
+      0,
+      96,
+      2,
+      "AUDIO"
+    ],
+    [
+      114,
+      93,
+      0,
+      96,
+      3,
+      "IMAGE"
+    ],
+    [
+      115,
+      93,
+      1,
+      96,
+      4,
+      "AUDIO"
+    ],
+    [
+      116,
+      96,
+      0,
+      44,
+      0,
+      "IMAGE"
+    ],
+    [
+      117,
+      96,
+      1,
+      44,
+      1,
+      "AUDIO"
     ]
   ],
   "groups": [
@@ -5017,10 +5467,23 @@
         2780,
         15,
         390,
-        740
+        1005
       ],
       "color": "#3f789e",
       "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 12,
+      "title": "OPTIONAL \u00b7 AUDIO REFINE (PURE BASE) & SEAMLESS EXTENSION",
+      "bounding": [
+        1400,
+        640,
+        410,
+        770
+      ],
+      "color": "#3f5b52",
+      "font_size": 20,
       "flags": {}
     }
   ],

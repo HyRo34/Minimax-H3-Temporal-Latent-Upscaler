@@ -170,8 +170,12 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
     pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
     hooks = None
+    force_disable = False
     if guider is not None and getattr(guider, "model_patcher", None) is not None:
         hooks = guider.model_patcher.model_options.get("_h3_bypass_hooks")
+        force_disable = bool(guider.model_patcher.model_options.get("_h3_audio_refine_bypass_loras", False))
+    if force_disable:
+        pass_id = -1
     _H3_ACTIVE_PASS_CONTEXT.append((pass_id, start_sigma))
     try:
         if hooks:
@@ -276,12 +280,15 @@ class _MultiBypassForwardHook:
     def sync_for_pass(self, pass_id, start_sigma):
         if not self.injected:
             return False
-        active_indices = tuple(
-            idx
-            for idx, (_, strength, gate_mode, split_sigma) in enumerate(self.entries)
-            if abs(float(strength)) >= 1e-6
-            and (gate_mode is None or _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma))
-        )
+        if pass_id == -1:
+            active_indices = ()
+        else:
+            active_indices = tuple(
+                idx
+                for idx, (_, strength, gate_mode, split_sigma) in enumerate(self.entries)
+                if abs(float(strength)) >= 1e-6
+                and (gate_mode is None or _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma))
+            )
         if active_indices == self._active_key:
             return False
 

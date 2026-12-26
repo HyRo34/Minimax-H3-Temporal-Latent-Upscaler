@@ -527,7 +527,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         pos = int(pos)
                     updated = {**keyframe, "resolved_frame_index": pos}
                     kf_latent = keyframe.get("latent")
-                    if needs_spatial and first == 0 and "first" in hi_res_kfs:
+                    if needs_spatial and first == 0 and "first" in hi_res_kfs and (kf_latent is None or kf_latent.shape[2] == 1):
                         updated["latent"] = hi_res_kfs["first"]
                     elif needs_spatial and first >= world_len - 1 and "last" in hi_res_kfs:
                         updated["latent"] = hi_res_kfs["last"]

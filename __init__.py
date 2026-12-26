@@ -8,9 +8,17 @@ from .advanced_nodes import (
     MiniMaxH3SelfLift,
     MiniMaxH3SelfLiftPrep,
 )
+from .audio_refine_nodes import (
+    MiniMaxH3AudioRefine,
+    MiniMaxH3AudioRefineMask,
+)
 from .bypass_lora import (
     MiniMaxH3MultiBypassLoRA,
     _install_fast_bypass_lora_patch,
+)
+from .extension_nodes import (
+    MiniMaxH3SeamlessExtendPrepare,
+    MiniMaxH3SeamlessExtendStitch,
 )
 from .fast_patch import (
     MiniMaxH3FastPatch,
@@ -71,6 +79,10 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3RefPackEncode,
             MiniMaxH3RefPackLoad,
             MiniMaxH3RefPackCondition,
+            MiniMaxH3AudioRefineMask,
+            MiniMaxH3AudioRefine,
+            MiniMaxH3SeamlessExtendPrepare,
+            MiniMaxH3SeamlessExtendStitch,
         ]
 
 

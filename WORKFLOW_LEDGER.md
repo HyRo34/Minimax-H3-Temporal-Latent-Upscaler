@@ -286,3 +286,22 @@ Compared undistilled `DopeRef_pruned_int8_convrot` (`BasicGuider` `CFG = 1.0`, z
 | **Muse 2 Target** (`1280×720`) | — | `129.4 / 58.7` | `0.00%` | `2.67` | smooth | `-43.6 dB` | Calm micro-expression benchmark, matte natural highlights. |
 | `B1_i2v_base_tel_P1` (`832×480`, 12-step `beta`, `CFG=1.0`) | `195s` | `127.2 / 57.9` | `0.03%` | `3.52` | `-0.66..-1.11` | `-50.7 dB` / `66.0%` | Matte natural tone & calm room-tone audio; clean hands/nails. |
 | **`B1_i2v_base_tel_P3`** (`1344×768`, Fixed `H3-Causal 1.6×` + HD `first_frame` re-anchor + 3-step base polish `inject=0.25`, `CFG=1.0`) | **`332.8s`** (`5m 33s`) | **`128.6 / 59.0`** | **`0.03%`** | **`4.21`** | **`-0.55..-0.92`** | **`-50.7 dB` / `66.0%`** | **Closest to Muse 2 exposure/skin parity**: Zero overbaking, zero strobe flash, natural fine skin pores on `f096–f120`, clean midnight-blue almond nails & room tone (`f048` cheek slightly softer and head straightens more actively than Muse 2). |
+
+### 8. Pure-Base `AudioRefine` & Seamless Multi-Frame Extension (2026-12-25)
+
+Added two native ComfyUI node suites and wired them into `06_MiniMax_H3_Ultra_V2.1.json`, `07_MiniMax_H3_RefPack_RAMP_Studio.json`, and all 4 video recipes in H3 Studio (`/mnt/d/ai/h3-studio`):
+
+1. **Pure-Base `AudioRefine` (`audio_refine_nodes.py`: `MiniMaxH3AudioRefine`, `MiniMaxH3AudioRefineMask`; `bypass_lora.py`):**
+   - Solves 4-step turbo (`Pi-H3 1.5`) low-end audio drone while keeping Pass-1 video **100% bit-identical** (`video_mask = 0`, repacking exact original video latent + refined audio latent).
+   - **Critical pitfall fixed**: Stripping `"h3_multi_bypass_lora"` from `m.injections` prevented ComfyUI from calling `eject()` on already-attached LoRA hooks, leaving `56` rogue `Pi-H3` hooks active (`-17.4 dB` distortion). Keeping `m.injections` intact with `_h3_audio_refine_bypass_loras = True` (and wiring `MiniMaxH3AudioRefine` directly to pure-base `MiniMaxH3SigmaShift` node `55` / `6b`) executes with **`rogues: 0`**.
+   - **Live A/B Verification (`832×480`, 4-step `Pi-H3 1.5`, RTX 4060 8 GB)**:
+     - Raw 4-step `Pi-H3` (`A3_pi15_raw_00001_.mp4`): `-25.4 dB` (`<120 Hz = 45.2%`, `>2 kHz = 0.2%`, audible low-end drone).
+     - **`+ Pure-Base AudioRefine` (`12` steps `euler/beta`, `denoise=1.0`, `shift_v=6.0 / shift_a=3.0`, `CFG=1.0` `Guider_Basic`)**: **`max_pixel_diff = 0.0000`**, `rogues: 0`, audio dropped **~30 dB** to **`-55.0 dB`** (`<120 Hz = 45.9%`, `120–300 Hz = 22.8%`, `300–2 kHz = 29.1%`, `>2 kHz = 2.3%` — `11.5×` cleaner high-frequency air matching Muse 2 / pure-base room tone).
+   - Supports optional `preserve_head_frames` (locks overlap head audio with a smooth 4-token ramp) for seamless extensions.
+
+2. **Seamless Multi-Frame + Tail-Audio Extension (`extension_nodes.py`: `MiniMaxH3SeamlessExtendPrepare`, `MiniMaxH3SeamlessExtendStitch`; `temporal_nodes.py`):**
+   - `MiniMaxH3SeamlessExtendPrepare` slices the last **`22` frames (`0.92s`)** or **`5` frames (`0.21s`)** + matching tail audio and anchors them at `frame_idx = 0` via native `MiniMaxH3AddGuide` (`strength = 1.0`), preserving velocity/momentum and room acoustics across shot boundaries.
+   - Guarded `temporal_nodes.py`'s `first == 0` HD keyframe override (`kf_latent is None or kf_latent.shape[2] == 1`) so Pass-3 HD polish preserves multi-frame `22f` overlap guides.
+   - `MiniMaxH3SeamlessExtendStitch` applies exponentially decaying per-channel seam color/exposure matching (`gain ∈ [0.88, 1.12]`, `shift ∈ [-0.08, 0.08]`, `decay_len = 18`) and outputs either `full_stitched_clip` (raised-cosine video + equal-power audio crossfade) or `extension_only (trimmed)` (for direct NLE/timeline appending).
+   - **Live 768p E2E Verification (`B_seamless_extend_768p_00001_.mp4`)**: Extended 5s `1344×768` clip (`B1_i2v_base_tel_P3_00001_.mp4`) with `22f + tail audio` → `Pi-H3` Pass 1 → `H3-Causal 1.6×` Pass 3 (`1344×768`, `rogues: 0`) → `175f` (`7.29s`). Seam frame luma `[120..127] = [126.40, 126.93, 127.70, 127.63, 126.54, 126.55, 126.65, 126.43]` (`<1.1` luma delta, visually invisible join).
+   - **Combined H3 Studio E2E (`h3_studio/pi15_023010_00001_.mp4`)**: `POST /api/shots/seamless-extend` (`22f` + `48 kHz` audio) → `POST /api/generate` (`audio_refine=True` + `extend_video`) completed cleanly with `rogues: 0`, `head_lock=22f`, `<120 Hz = 3.4%`, and exact `51f` (`2.125s`) trimmed synced continuation.
