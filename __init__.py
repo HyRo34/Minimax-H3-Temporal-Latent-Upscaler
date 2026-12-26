@@ -26,6 +26,10 @@ from .fast_patch import (
     _H3DiffusionCache,
     _install_h3_ref_prune_patch,
 )
+from .latent_cache_nodes import (
+    MiniMaxH3LatentCacheLoad,
+    MiniMaxH3LatentCacheSave,
+)
 from .helpers import (
     CATEGORY,
     SPATIAL_MODELS,
@@ -83,6 +87,8 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3AudioRefine,
             MiniMaxH3SeamlessExtendPrepare,
             MiniMaxH3SeamlessExtendStitch,
+            MiniMaxH3LatentCacheSave,
+            MiniMaxH3LatentCacheLoad,
         ]
 
 

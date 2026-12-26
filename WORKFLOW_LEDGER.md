@@ -305,3 +305,10 @@ Added two native ComfyUI node suites and wired them into `06_MiniMax_H3_Ultra_V2
    - `MiniMaxH3SeamlessExtendStitch` applies exponentially decaying per-channel seam color/exposure matching (`gain ∈ [0.88, 1.12]`, `shift ∈ [-0.08, 0.08]`, `decay_len = 18`) and outputs either `full_stitched_clip` (raised-cosine video + equal-power audio crossfade) or `extension_only (trimmed)` (for direct NLE/timeline appending).
    - **Live 768p E2E Verification (`B_seamless_extend_768p_00001_.mp4`)**: Extended 5s `1344×768` clip (`B1_i2v_base_tel_P3_00001_.mp4`) with `22f + tail audio` → `Pi-H3` Pass 1 → `H3-Causal 1.6×` Pass 3 (`1344×768`, `rogues: 0`) → `175f` (`7.29s`). Seam frame luma `[120..127] = [126.40, 126.93, 127.70, 127.63, 126.54, 126.55, 126.65, 126.43]` (`<1.1` luma delta, visually invisible join).
    - **Combined H3 Studio E2E (`h3_studio/pi15_023010_00001_.mp4`)**: `POST /api/shots/seamless-extend` (`22f` + `48 kHz` audio) → `POST /api/generate` (`audio_refine=True` + `extend_video`) completed cleanly with `rogues: 0`, `head_lock=22f`, `<120 Hz = 3.4%`, and exact `51f` (`2.125s`) trimmed synced continuation.
+
+### 9. Disk-Bounded Pass-1 AV Latent Cache for Instant HD / AudioRefine Promote (2026-12-25)
+
+- Added `latent_cache_nodes.py` (`MiniMaxH3LatentCacheSave` + `MiniMaxH3LatentCacheLoad`): stores Pass-1 `NestedTensor` AV latents in `fp16` inside `ComfyUI/temp/h3_latent_cache/` with automatic LRU pruning (`max_files = 20`, `max_mb = 150`) so disk never fills up.
+- **Live E2E Verification via H3 Studio (`3s` 2-Beat Auto-Chain + Instant Promote)**:
+  - Pass-1 save overhead: **`28 ms`** (`1.59–1.66 MB` per 3s shot; ~`3.3 MB` per 5s shot).
+  - Instant Promote (`POST /api/generations/{id}/promote` → `MiniMaxH3LatentCacheLoad` replacing Pass-1 `SamplerCustomAdvanced 13` while retaining shared `RandomNoise 12`) **skipped Pass 1 completely (`0` Pass-1 steps)** and jumped directly into `H3-Causal 1.6×` (`1344×768`, `39s` DiT polish, `rogues: 0`, exact 73f + audio).
