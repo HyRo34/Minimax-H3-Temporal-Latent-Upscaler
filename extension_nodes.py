@@ -5,14 +5,26 @@ import math
 import torch
 import torch.nn.functional as F
 
+import comfy.nested_tensor
+import comfy.patcher_extension
+import comfy.utils
 from comfy_api.latest import io
 
 from .helpers import CATEGORY
+from .latent_cache_nodes import _cache_dir, _sanitize_key
+
+
+_FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
+_H3_BLOCK = 17
+_H3_FPS = 24.0
+_H3_AUDIO_HZ = 40.0
+_H3_FRAME_RESCALE = _H3_AUDIO_HZ / _H3_FPS
 
 
 _OVERLAP_CHOICES = [
     "22 (0.92s · Smooth Motion + Audio)",
     "5 (0.21s · Fast Momentum)",
+    "39 (1.63s · Deep Context + Audio)",
 ]
 
 
@@ -20,7 +32,257 @@ def _parse_overlap_choice(choice):
     s = str(choice or "22").strip()
     if s.startswith("5"):
         return 5
+    if s.startswith("39"):
+        return 39
     return 22
+
+
+def _h3_frames_of(n_latents: int) -> int:
+    return sum(_FRAME_PER_TOKEN[k % 5] for k in range(int(n_latents)))
+
+
+def _h3_latents_in(frames: int) -> int:
+    full, rem = divmod(int(frames), _H3_BLOCK)
+    return 5 * full + (0 if rem == 0 else 1 + (rem - 1) // 4)
+
+
+def _h3_aligned_overlap(overlap: int, clip_frames: int) -> int:
+    f = int(overlap) - ((int(overlap) - int(clip_frames)) % _H3_BLOCK)
+    return max(0, min(f, int(clip_frames)))
+
+
+def _h3_audio_steps(frames: int) -> int:
+    return int(round(float(frames) * _H3_FRAME_RESCALE))
+
+
+def _feather_audio_mask(mask: torch.Tensor, start: int, length: int, ticks: int):
+    """Half-cosine release over `ticks` 40 Hz audio steps at the free end of a held audio run."""
+    t_n = max(0, min(int(ticks), int(length)))
+    if t_n <= 0:
+        return
+    for k in range(t_n):
+        phase = (t_n - k) / float(t_n + 1)
+        val = 0.5 - 0.5 * math.cos(math.pi * phase)
+        mask[..., start + length - 1 - k] = val
+
+
+def _load_cached_av_streams(cache_key: str):
+    safe = _sanitize_key(cache_key)
+    if not safe:
+        return None
+    path = _cache_dir() / f"{safe}.safetensors"
+    if not path.exists():
+        return None
+    from safetensors.torch import load_file
+    tensors = load_file(str(path), device="cpu")
+    keys = sorted(tensors.keys(), key=lambda k: int(k.split("_")[-1]) if k.startswith("stream_") else 0)
+    return [tensors[k].to(dtype=torch.float32) for k in keys]
+
+
+def _build_latent_restore_wrapper(originals: dict, who: str):
+    """OUTER_SAMPLE wrapper: restore exact held video latents after sampling (for Context Noise / Keystone)."""
+    def wrapper(executor, *args, **kwargs):
+        out = executor(*args, **kwargs)
+        try:
+            shapes = kwargs.get("latent_shapes", None)
+            multi = shapes is not None and len(shapes) > 1
+            parts = [p.clone() for p in comfy.utils.unpack_latents(out, shapes)] if multi else [out.clone()]
+            vid = parts[0]
+            restored = 0
+            if vid.ndim == 5:
+                for slot, orig_t in originals.items():
+                    if 0 <= slot < vid.shape[2] and orig_t.shape[1] == vid.shape[1] and orig_t.shape[3:] == vid.shape[3:]:
+                        vid[:, :, slot : slot + 1] = orig_t.to(device=vid.device, dtype=vid.dtype)
+                        restored += 1
+            parts[0] = vid
+            out = comfy.utils.pack_latents(parts)[0] if multi else parts[0]
+            if restored:
+                logging.info("[%s] Restored %d held video latent slot(s) post-sampling.", who, restored)
+        except Exception as exc:
+            logging.warning("[%s] Post-sample latent restore skipped: %s", who, exc)
+        return out
+    return wrapper
+
+
+class MiniMaxH3LatentContextExtend(io.ComfyNode):
+    """Geiru-inspired bit-exact AV latent tail continuation with Context Noise & Clip-1 Keystone protection."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3LatentContextExtend",
+            display_name="MiniMax H3 Latent Context Extend (Geiru-Style)",
+            category=CATEGORY,
+            description=(
+                "Slices the previous clip's raw Pass-1 AV latent tail directly onto MiniMax H3's 17-frame block grid "
+                "with zero VAE pixel round-trip, holds matching 40 Hz audio with half-cosine feathering, and applies "
+                "optional decaying Context Noise + Clip-1 Keystone anchor to eliminate seam jumps and chain drift."
+            ),
+            inputs=[
+                io.Latent.Input("latent", tooltip="Empty target H3 AV latent from ImageToVideo / RefPackCondition."),
+                io.Model.Input("model", optional=True, tooltip="Pass-1 model (cloned with OUTER_SAMPLE restore wrapper when Context Noise or Keystone is active)."),
+                io.String.Input("prev_cache_key", default="", tooltip="Cached Pass-1 AV latent key of the previous clip in temp/h3_latent_cache."),
+                io.String.Input("keystone_cache_key", default="", tooltip="Optional Clip-1 Pass-1 AV latent key for Keystone slot-0 anti-drift protection."),
+                io.Combo.Input("overlap_frames", options=_OVERLAP_CHOICES, default=_OVERLAP_CHOICES[0]),
+                io.Int.Input("drop_last_frames", default=0, min=0, max=68, step=17, tooltip="Optional whole 17f blocks freed at the end of the overlap (e.g. overlap=39, drop_last=17 -> 22f held + 17f audio-guided remake)."),
+                io.Boolean.Input("hold_audio", default=True, tooltip="Copy matching 40 Hz audio latent tail directly from the previous clip."),
+                io.Int.Input("audio_feather_ticks", default=6, min=0, max=32, step=1, tooltip="Half-cosine release over N 40 Hz audio steps at the free edge (6 = 0.15s) to prevent audio clicks/drones."),
+                io.Float.Input("context_noise", default=0.35, min=0.0, max=1.0, step=0.05, tooltip="Decaying partial noise_mask on held frames (0.0=hard lock; 0.30-0.45 recommended on 4-step Pi-H3 so motion flows cleanly without freezing)."),
+                io.Boolean.Input("keystone_enabled", default=True, tooltip="Lock Clip 1's clean latent 0 into slot 0 during sampling (then restore the real held latent 0 afterward) to prevent brightness/color drift across chains."),
+                io.Boolean.Input("enabled", default=True),
+            ],
+            outputs=[
+                io.Latent.Output(display_name="latent"),
+                io.Model.Output(display_name="model"),
+                io.Int.Output(display_name="trim_frames"),
+                io.Boolean.Output(display_name="active"),
+                io.String.Output(display_name="report"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        latent,
+        model=None,
+        prev_cache_key="",
+        keystone_cache_key="",
+        overlap_frames=_OVERLAP_CHOICES[0],
+        drop_last_frames=0,
+        hold_audio=True,
+        audio_feather_ticks=6,
+        context_noise=0.35,
+        keystone_enabled=True,
+        enabled=True,
+    ) -> io.NodeOutput:
+        who = "MiniMaxH3LatentContextExtend"
+        if not enabled or not str(prev_cache_key or "").strip():
+            return io.NodeOutput(latent, model, 0, False, "LatentContextExtend inactive (passthrough).")
+
+        src_streams = _load_cached_av_streams(prev_cache_key)
+        if not src_streams:
+            msg = f"Cached Pass-1 latent '{prev_cache_key}' not found -> passthrough."
+            logging.warning("[%s] %s", who, msg)
+            return io.NodeOutput(latent, model, 0, False, msg)
+
+        samples = latent["samples"]
+        packed = getattr(samples, "is_nested", False)
+        parts = list(samples.unbind()) if packed else [samples]
+        vi = max(range(len(parts)), key=lambda i: parts[i].ndim)
+        vid = parts[vi]
+        src_vid = sorted(src_streams, key=lambda t: t.ndim, reverse=True)[0]
+        if vid.ndim != 5 or src_vid.ndim != 5 or src_vid.shape[1] != vid.shape[1] or src_vid.shape[3:] != vid.shape[3:]:
+            msg = f"Source latent shape {tuple(src_vid.shape)} != target {tuple(vid.shape)} -> passthrough."
+            logging.warning("[%s] %s", who, msg)
+            return io.NodeOutput(latent, model, 0, False, msg)
+
+        req_ov = _parse_overlap_choice(overlap_frames)
+        lt = _h3_frames_of(int(vid.shape[2]))
+        ls = _h3_frames_of(int(src_vid.shape[2]))
+        f_all = min(_h3_aligned_overlap(req_ov, ls), lt, ls)
+        drop_blocks = max(0, int(drop_last_frames or 0)) // _H3_BLOCK
+        f_held = f_all - _H3_BLOCK * drop_blocks
+        n_held = _h3_latents_in(f_all) - 5 * drop_blocks
+        if f_held <= 0 or n_held <= 0:
+            return io.NodeOutput(latent, model, 0, False, f"Overlap too small ({f_all}f, drop_last={drop_last_frames}) -> passthrough.")
+
+        s0 = 5 * ((ls - f_all) // _H3_BLOCK)
+        vid_new = vid.clone()
+        held_slice = src_vid[:, :, s0 : s0 + n_held].to(device=vid.device, dtype=vid.dtype)
+        vid_new[:, :, 0:n_held] = held_slice
+        parts[vi] = vid_new
+
+        masks = [torch.ones_like(p) for p in parts]
+        vmask = masks[vi].clone()
+        vmask[:, :, 0:n_held] = 0.0
+
+        # Track exact held latents to restore after sampling if Context Noise or Keystone modifies them
+        originals = {}
+        cn_strength = float(max(0.0, min(1.0, context_noise or 0.0)))
+        ks_applied = False
+
+        # Optional Clip-1 Keystone on latent slot 0 (anti-drift brightness/color anchor)
+        ks_key = str(keystone_cache_key or "").strip()
+        if keystone_enabled and ks_key and ks_key != str(prev_cache_key).strip() and n_held >= 2:
+            ks_streams = _load_cached_av_streams(ks_key)
+            if ks_streams:
+                ks_vid = sorted(ks_streams, key=lambda t: t.ndim, reverse=True)[0]
+                if ks_vid.ndim == 5 and ks_vid.shape[1] == vid.shape[1] and ks_vid.shape[3:] == vid.shape[3:]:
+                    originals[0] = held_slice[:, :, 0:1].detach().clone()
+                    vid_new[:, :, 0:1] = ks_vid[:, :, 0:1].to(device=vid.device, dtype=vid.dtype)
+                    vmask[:, :, 0:1] = 0.0
+                    ks_applied = True
+
+        # Optional ethanfel Context Noise ramp across held slots (noisiest at start -> 0.0 at join)
+        cn_slots = 0
+        if cn_strength > 1e-4 and n_held >= 2:
+            start_slot = 1 if ks_applied else 0
+            ramp_slots = list(range(start_slot, n_held))
+            nr = len(ramp_slots)
+            if nr >= 2:
+                for i, slot in enumerate(ramp_slots):
+                    pos = i / float(nr - 1)  # 0 at start, 1 at join edge
+                    m_val = cn_strength * (1.0 - pos)
+                    if m_val > 1e-4:
+                        vmask[:, :, slot : slot + 1] = m_val
+                        if slot not in originals:
+                            originals[slot] = held_slice[:, :, slot : slot + 1].detach().clone()
+                        cn_slots += 1
+        masks[vi] = vmask
+
+        # Direct 40 Hz audio latent continuation
+        held_audio_steps = 0
+        ai = next((i for i, p in enumerate(parts) if i != vi and p.ndim in (3, 4)), None)
+        si = next((i for i, p in enumerate(src_streams) if p.ndim in (3, 4)), None)
+        if hold_audio and ai is not None and si is not None:
+            ta = parts[ai]
+            sa = src_streams[si]
+            ta_unbatched = ta.ndim == 3
+            if ta_unbatched:
+                ta = ta.unsqueeze(0)
+            if sa.ndim == 3:
+                sa = sa.unsqueeze(0)
+            if ta.shape[1:-1] == sa.shape[1:-1]:
+                src_a0 = _h3_audio_steps(ls - f_all)
+                at = min(_h3_audio_steps(f_all), int(ta.shape[-1]), max(0, int(sa.shape[-1]) - src_a0))
+                if at > 0:
+                    ta = ta.clone()
+                    ta[..., 0:at] = sa[..., src_a0 : src_a0 + at].to(device=ta.device, dtype=ta.dtype)
+                    amask = masks[ai]
+                    if amask.ndim == 3:
+                        amask = amask.unsqueeze(0)
+                    amask = amask.clone()
+                    amask[..., 0:at] = 0.0
+                    _feather_audio_mask(amask, 0, at, int(audio_feather_ticks or 0))
+                    parts[ai] = ta.squeeze(0) if ta_unbatched else ta
+                    masks[ai] = amask.squeeze(0) if ta_unbatched else amask
+                    held_audio_steps = at
+
+        out_lat = {k: v for k, v in latent.items() if k not in ("samples", "noise_mask")}
+        if packed or len(parts) > 1:
+            out_lat["samples"] = comfy.nested_tensor.NestedTensor(tuple(parts))
+            out_lat["noise_mask"] = comfy.nested_tensor.NestedTensor(tuple(masks))
+        else:
+            out_lat["samples"] = parts[0]
+            out_lat["noise_mask"] = masks[0]
+
+        out_model = model
+        if model is not None and originals:
+            out_model = model.clone()
+            out_model.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+                "MiniMaxH3LatentContextExtend_restore",
+                _build_latent_restore_wrapper(originals, who),
+            )
+
+        report = (
+            f"LatentContextExtend: held {f_held}f ({n_held}v latents, src [{ls - f_all}:{ls - f_all + f_held}])"
+            f" + {held_audio_steps} audio steps ({held_audio_steps / _H3_AUDIO_HZ:.2f}s, feather={int(audio_feather_ticks or 0)})"
+            f" | context_noise={cn_strength:.2f} ({cn_slots} slots)"
+            f" | keystone={'ON (' + ks_key + ')' if ks_applied else 'off'}"
+        )
+        logging.info("[%s] %s", who, report)
+        return io.NodeOutput(out_lat, out_model, int(f_all), True, report)
 
 
 def _slice_tail_audio(audio_dict, duration_sec):
@@ -232,9 +494,9 @@ def _trim_and_stitch_audio(new_audio, prev_audio, overlap_frames, fps, output_mo
             stitched = torch.cat([wf_prev, tail], dim=-1)
         return {"waveform": stitched.to(new_audio["waveform"].dtype), "sample_rate": sr}
 
-    # extension_only (trimmed): exact sample-aligned trim with gentle 12ms de-click fade
+    # extension_only (trimmed): exact sample-aligned trim with micro 3ms de-click (preserves continuous music)
     trimmed = wf_new[..., min(ov_samples, max(0, wf_new.shape[-1] - 1)) :].clone()
-    fade = min(int(round(0.012 * sr)), int(trimmed.shape[-1]))
+    fade = min(int(round(0.003 * sr)), int(trimmed.shape[-1]))
     if fade > 8:
         ramp = torch.linspace(0.0, 1.0, fade, device=trimmed.device, dtype=torch.float32)
         trimmed[..., :fade] = trimmed[..., :fade] * ramp

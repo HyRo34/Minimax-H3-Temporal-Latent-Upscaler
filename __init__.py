@@ -20,6 +20,7 @@ from .cadence_nodes import (
     MiniMaxH3AnimeCadence,
 )
 from .extension_nodes import (
+    MiniMaxH3LatentContextExtend,
     MiniMaxH3SeamlessExtendPrepare,
     MiniMaxH3SeamlessExtendStitch,
 )
@@ -90,6 +91,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3AudioRefine,
             MiniMaxH3SeamlessExtendPrepare,
             MiniMaxH3SeamlessExtendStitch,
+            MiniMaxH3LatentContextExtend,
             MiniMaxH3LatentCacheSave,
             MiniMaxH3LatentCacheLoad,
             MiniMaxH3AnimeCadence,

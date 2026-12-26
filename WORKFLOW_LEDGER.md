@@ -335,3 +335,18 @@ Diagnosed and fixed 3 compounding causes of start-of-extension softness, contras
 - **Live E2E Verification (`ComfyUI` + `H3 Studio`):**
   - `768p` `153f` action clip (`on_twos` / `adaptive_twos`): `153f → 77` unique cels (`12.1 fps`, `1` cut reset, `4` 1s flash/pan frames in `adaptive_twos`, `1.2–1.4s` total), exact `1344×768 @ 24fps`, `6.375s` A/V sync.
   - Full H3 Studio `h3_ultra_pi15` `3s` `on_twos` generation: `73f → 37` unique cels (`220 ms` node overhead), exact `3.042s` A/V sync, alternating `dPrev = [0.03, 10.53, 0.04, 10.61, ...]`; Rust `cargo test`: `6 passed, 0 failed`.
+
+### 12. Native Geiru-Style AV Latent Context Extension (`MiniMaxH3LatentContextExtend`) (2026-12-26)
+
+Implemented Option 1 from `roycho87/geiru_context_suite` research directly inside `h3_latent_4x_tools` and **H3 Studio**, eliminating pixel-round-trip VAE decode/re-encode on chained clips while keeping full compatibility with `V3 Motion De-Smear`, `H3-Causal-Upsampler 1.6×`, `RefPacks`, `TEL`, `AudioRefine`, and `Anime Cadence`:
+
+- **ComfyUI node (`extension_nodes.py`, `__init__.py`):** Added `MiniMaxH3LatentContextExtend`:
+  - Loads the previous clip's cached Pass-1 AV `NestedTensor` directly from `ComfyUI/temp/h3_latent_cache/` (`0` VAE calls) and copies its tail onto MiniMax H3's exact `17`-frame `(1, 4, 4, 4, 4)` block grid (`22f`, `39f`, or `5f` overlap, optional `drop_last_frames` in multiples of `17`) with `noise_mask = 0`.
+  - Slices matching `40 Hz` audio latents directly with configurable half-cosine feathering (`audio_feather_ticks = 6` = `0.15s`) at the free edge so music/ambience continues seamlessly without clicks or drone.
+  - Adds decaying `Context Noise` ramp (`context_noise = 0.35`, fading to `0.0` at the join) and optional **Clip-1 Keystone** slot-0 anti-drift anchor, with an `OUTER_SAMPLE` wrapper restoring the exact held video latents post-sampling.
+- **H3 Studio integration (`/mnt/d/ai/h3-studio` `src/recipes.rs`, `src/routes.rs`, `recipes/*/recipe.json`, `frontend/src/App.svelte`, `frontend/src/lib/api.ts`):**
+  - `POST /api/shots/seamless-extend` and Multi-Beat Auto-Chain now automatically detect cached Pass-1 latents and propagate both `extend_latent_key` and Clip-1 `extend_keystone_key` down the entire chain (falling back transparently to `MiniMaxH3SeamlessExtendPrepare` pixel guides when extending external MP4s).
+  - Added exact `40 Hz` audio-grid duration presets (`5.9s / 141f`, `8.0s / 192f`, `10s / 243f`), `39f` overlap option, and `Seamless Extend` Tune controls (`Geiru Latent Carry`, `Context Noise Ramp`, `Audio Feather`, `Clip-1 Keystone Lock`).
+- **Live `768p` E2E Verification (`h3_ultra_pi15`, `GOLDENBOY_H3_V3 @ 0.85`, `H3-Causal 1.6×`):**
+  - `C1 f72 END → C2 f00 SEAM`: `mean 81.0 → 80.5`, **`std 55.0 → 55.0`** (zero contrast loss, zero edge zoom shift, razor-sharp 1:1 cel linework), `0` VAE calls to encode the `22f` overlap (`held 22f (7v latents, src [51:73]) + 37 audio steps (0.93s, feather=6) | context_noise=0.35 (6 slots)`), and `OUTER_SAMPLE` restored all `6` held slots cleanly.
+  - Rust unit tests (`cargo test`): `6 passed, 0 failed` (including new tests #13 & #14 for Geiru Latent Context vs pixel-guide fallback); Svelte frontend rebuilt cleanly.
