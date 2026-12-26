@@ -312,3 +312,18 @@ Added two native ComfyUI node suites and wired them into `06_MiniMax_H3_Ultra_V2
 - **Live E2E Verification via H3 Studio (`3s` 2-Beat Auto-Chain + Instant Promote)**:
   - Pass-1 save overhead: **`28 ms`** (`1.59–1.66 MB` per 3s shot; ~`3.3 MB` per 5s shot).
   - Instant Promote (`POST /api/generations/{id}/promote` → `MiniMaxH3LatentCacheLoad` replacing Pass-1 `SamplerCustomAdvanced 13` while retaining shared `RandomNoise 12`) **skipped Pass 1 completely (`0` Pass-1 steps)** and jumped directly into `H3-Causal 1.6×` (`1344×768`, `39s` DiT polish, `rogues: 0`, exact 73f + audio).
+
+### 10. Seamless Extension HD Fidelity & Pass-2 V3 De-Smear Seam Fixes (2026-12-26)
+
+Diagnosed and fixed 3 compounding causes of start-of-extension softness, contrast washout, and edge-jump drift when combining `Seamless Extend` + `Pass-2 V3 Motion De-Smear` + `Pass-3 768p HD` (`1344×768`):
+
+1. **Pass-2/Pass-3 Dilated Conditioning Routing (`/mnt/d/ai/h3-studio/src/recipes.rs`, `recipes/*/recipe.json`):**
+   - Fixed `seamless_extend_video` and all 4 video recipe rules so Pass-3 `MiniMaxH3TemporalUpscaler` (node `40`) keeps Pass-2's dilated conditioning (`["30", 1]`) whenever `pass2_desmear=true`, instead of overwriting it back to un-dilated `["ext_prep", 0]`. Added Rust regression test #10 (`cargo test`: `6 passed, 0 failed`).
+2. **Native Pass-3 HD Extension Guide Re-Encoding (`extension_nodes.py`, `temporal_nodes.py`):**
+   - `MiniMaxH3SeamlessExtendPrepare` now forwards full-resolution `hd_source_frames` on the anchored keyframe dict, and `MiniMaxH3TemporalUpscaler` re-encodes crisp `1344×768` 22-frame tails directly through the Video VAE on Pass 3 (`0` 480p upscale blur) when the overlap window stays `1×` on Pass 2, then strips the CPU tensor before DiT execution.
+3. **Zero Aspect Center-Crop Shift + Safe Seam Color Match (`extension_nodes.py`):**
+   - Pre-resized `tail_imgs` to exact Pass-1 dimensions (`832×480` via `area` resize) before `MiniMaxH3AddGuide` so `1344×768` (`1.75`) → `832×480` (`1.733`) → `1344×768` no longer triggers `_resize(..., "center")` (~7px left/right edge zoom jump).
+   - Guarded `_match_seam_color` to skip contrast (`std`) scaling when `prev_images` is lower resolution than the target (`prev_h < 0.85 * h`) and tightened HD clamps (`gain ∈ [0.94, 1.06]`, `shift ∈ [-0.04, 0.04]`).
+4. **Live 768p E2E Verification (`Santa_vs_Krampus_V2_DirectorsCut_768p.mp4`, 3 HD-chained seamless joins):**
+   - **`S01→S02`:** `L1` dropped `16.05 → 9.54` (`-40%`), `std` locked `57.8 → 57.7` (was crushed to `55.1`), zero left/right edge shift on 3× diff heatmap.
+   - **`S02→S03` & `S05→S06`:** Eliminated 18-frame contrast washout and start-of-extension softness at 1:1 `1344×768` inspection (`S05→S06` `std` `66.3 → 65.7`).

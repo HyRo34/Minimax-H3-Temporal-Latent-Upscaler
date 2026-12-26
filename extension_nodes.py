@@ -107,6 +107,23 @@ class MiniMaxH3SeamlessExtendPrepare(io.ComfyNode):
 
         from comfy_extras.nodes_minimax_h3 import MiniMaxH3AddGuide
 
+        # Match Pass-1 target spatial resolution via exact resize (no aspect center-crop!)
+        # so 1344x768 (1.75) -> 832x480 (1.733) -> 1344x768 never shifts/zooms left/right edges at the seam.
+        guide_imgs = tail_imgs
+        try:
+            samples_nt = latent["samples"]
+            vid_lat = samples_nt.tensors[0] if getattr(samples_nt, "is_nested", False) else samples_nt
+            tgt_h = int(vid_lat.shape[3]) * 16
+            tgt_w = int(vid_lat.shape[4]) * 16
+            if int(tail_imgs.shape[1]) != tgt_h or int(tail_imgs.shape[2]) != tgt_w:
+                guide_imgs = F.interpolate(
+                    tail_imgs.permute(0, 3, 1, 2).float(),
+                    size=(tgt_h, tgt_w),
+                    mode="area" if int(tail_imgs.shape[1]) > tgt_h else "bilinear",
+                ).permute(0, 2, 3, 1).to(tail_imgs.dtype).clamp(0.0, 1.0).contiguous()
+        except Exception:
+            guide_imgs = tail_imgs
+
         use_aud = tail_aud if (tail_aud is not None and audio_vae is not None) else None
         guided = MiniMaxH3AddGuide.execute(
             positive=conditioning,
@@ -114,10 +131,24 @@ class MiniMaxH3SeamlessExtendPrepare(io.ComfyNode):
             frame_idx=0,
             vae=vae,
             audio_vae=audio_vae if use_aud is not None else None,
-            image=tail_imgs,
+            image=guide_imgs,
             audio=use_aud,
         )
         out_cond = guided[0]
+        # Carry full-resolution tail frames on the keyframe so Pass-3 HD TemporalUpscaler
+        # can re-encode crisp native HD guide latents instead of upscaling a 480p latent.
+        if tail_imgs is not None and torch.is_tensor(tail_imgs) and int(tail_imgs.shape[0]) >= 5:
+            hd_frames_cpu = tail_imgs.detach().to("cpu", dtype=torch.float16).contiguous()
+            patched_cond = []
+            for emb, meta in out_cond:
+                opt = dict(meta)
+                kfs = opt.get("minimax_keyframes")
+                if kfs:
+                    new_kfs = [dict(k) for k in kfs]
+                    new_kfs[-1]["hd_source_frames"] = hd_frames_cpu
+                    opt["minimax_keyframes"] = new_kfs
+                patched_cond.append([emb, opt])
+            out_cond = patched_cond
         aud_out = use_aud if use_aud is not None else {"waveform": torch.zeros((1, 2, 1), dtype=torch.float32), "sample_rate": 48000}
         report = (
             f"SeamlessExtend anchored {actual} tail frames ({tail_dur:.2f}s)"
@@ -140,6 +171,7 @@ def _match_seam_color(new_tail, ref_prev_tail, ref_new_overlap):
     if new_tail.shape[0] == 0 or ref_prev_tail.shape[0] == 0 or ref_new_overlap.shape[0] == 0:
         return new_tail
     h, w = int(new_tail.shape[1]), int(new_tail.shape[2])
+    prev_h, prev_w = int(ref_prev_tail.shape[1]), int(ref_prev_tail.shape[2])
     prev_r = _resize_images_bhwc(ref_prev_tail, h, w).float()
     ov_r = ref_new_overlap.float()
 
@@ -148,8 +180,13 @@ def _match_seam_color(new_tail, ref_prev_tail, ref_new_overlap):
     n_mean = ov_r.mean(dim=(0, 1, 2))
     n_std = ov_r.std(dim=(0, 1, 2)).clamp(min=1e-4)
 
-    gain = (p_std / n_std).clamp(0.88, 1.12)
-    shift = (p_mean - n_mean * gain).clamp(-0.08, 0.08)
+    # Never crush HD contrast to match a lower-resolution 480p draft tail clip.
+    if prev_h < int(h * 0.85) or prev_w < int(w * 0.85):
+        gain = torch.ones_like(p_std)
+        shift = (p_mean - n_mean).clamp(-0.03, 0.03)
+    else:
+        gain = (p_std / n_std).clamp(0.94, 1.06)
+        shift = (p_mean - n_mean * gain).clamp(-0.04, 0.04)
 
     out = new_tail.clone().float()
     decay_len = min(18, int(out.shape[0]))

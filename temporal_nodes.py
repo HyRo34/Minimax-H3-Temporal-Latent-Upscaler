@@ -536,13 +536,58 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         if cache_key not in upscaled_kf_cache:
                             kf_wlen = (int(kf_latent.shape[2]) - 2) // 5 * 17 + 5 if (int(kf_latent.shape[2]) - 2) % 5 == 0 else world_len - first
                             sub_h = holds[first : min(world_len, first + max(1, kf_wlen))]
-                            dil_kf, shared_resizer = cls._dilate_video_tensor(
-                                kf_latent, sub_h, checkpoint_path, spatial_path, use_decoupled_spatial,
-                                spatial_scale, target_hw if needs_spatial else None, device, four_x_method, shared_resizer,
-                                rf_steps=parsed_rf_steps,
+                            hd_src = keyframe.get("hd_source_frames")
+                            prev_sub_h = keyframe.get("hd_sub_holds")
+                            can_native_hd = (
+                                needs_spatial
+                                and not needs_temporal
+                                and vae is not None
+                                and target_hw is not None
+                                and torch.is_tensor(hd_src)
+                                and int(hd_src.shape[0]) >= 5
+                                and int(hd_src.shape[1]) >= int(target_hw[0] * 16 * 0.85)
+                                and int(hd_src.shape[2]) >= int(target_hw[1] * 16 * 0.85)
+                                and (not prev_sub_h or all(int(hv) == 1 for hv in prev_sub_h))
                             )
+                            dil_kf = None
+                            if can_native_hd:
+                                try:
+                                    tgt_px_h = int(target_hw[0]) * 16
+                                    tgt_px_w = int(target_hw[1]) * 16
+                                    n_use = int(hd_src.shape[0])
+                                    while n_use > 5 and (n_use % 17 != 5):
+                                        n_use -= 1
+                                    hd_pix = hd_src[:n_use].float()
+                                    if int(hd_pix.shape[1]) != tgt_px_h or int(hd_pix.shape[2]) != tgt_px_w:
+                                        hd_pix = F.interpolate(
+                                            hd_pix.permute(0, 3, 1, 2),
+                                            size=(tgt_px_h, tgt_px_w),
+                                            mode="bilinear",
+                                            align_corners=False,
+                                        ).permute(0, 2, 3, 1).clamp(0.0, 1.0)
+                                    enc_hd = vae.encode(hd_pix)
+                                    if int(enc_hd.shape[2]) == int(kf_latent.shape[2]) and tuple(enc_hd.shape[3:]) == target_hw:
+                                        dil_kf = enc_hd
+                                        logging.info(
+                                            "[MiniMaxH3TemporalUpscaler] Re-encoded %df HD extension guide natively at %dx%d (0 480p upscale blur).",
+                                            n_use, tgt_px_w, tgt_px_h,
+                                        )
+                                except Exception as exc:
+                                    logging.warning("[MiniMaxH3TemporalUpscaler] Native HD extension guide encode fallback: %s", exc)
+                            if dil_kf is None:
+                                dil_kf, shared_resizer = cls._dilate_video_tensor(
+                                    kf_latent, sub_h, checkpoint_path, spatial_path, use_decoupled_spatial,
+                                    spatial_scale, target_hw if needs_spatial else None, device, four_x_method, shared_resizer,
+                                    rf_steps=parsed_rf_steps,
+                                )
                             upscaled_kf_cache[cache_key] = dil_kf
                         updated["latent"] = upscaled_kf_cache[cache_key]
+                        if needs_temporal and "hd_source_frames" in keyframe:
+                            kf_wlen = (int(kf_latent.shape[2]) - 2) // 5 * 17 + 5 if (int(kf_latent.shape[2]) - 2) % 5 == 0 else world_len - first
+                            updated["hd_sub_holds"] = [int(hv) for hv in holds[first : min(world_len, first + max(1, kf_wlen))]]
+                        if needs_spatial:
+                            updated.pop("hd_source_frames", None)
+                            updated.pop("hd_sub_holds", None)
                         if keyframe.get("audio_latent") is not None and needs_temporal:
                             kf_aud = keyframe["audio_latent"]
                             kf_wlen = (int(kf_latent.shape[2]) - 2) // 5 * 17 + 5 if (int(kf_latent.shape[2]) - 2) % 5 == 0 else world_len - first
