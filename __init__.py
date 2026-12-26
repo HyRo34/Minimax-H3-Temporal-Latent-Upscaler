@@ -16,6 +16,9 @@ from .bypass_lora import (
     MiniMaxH3MultiBypassLoRA,
     _install_fast_bypass_lora_patch,
 )
+from .cadence_nodes import (
+    MiniMaxH3AnimeCadence,
+)
 from .extension_nodes import (
     MiniMaxH3SeamlessExtendPrepare,
     MiniMaxH3SeamlessExtendStitch,
@@ -89,6 +92,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3SeamlessExtendStitch,
             MiniMaxH3LatentCacheSave,
             MiniMaxH3LatentCacheLoad,
+            MiniMaxH3AnimeCadence,
         ]
 
 

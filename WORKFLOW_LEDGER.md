@@ -327,3 +327,11 @@ Diagnosed and fixed 3 compounding causes of start-of-extension softness, contras
 4. **Live 768p E2E Verification (`Santa_vs_Krampus_V2_DirectorsCut_768p.mp4`, 3 HD-chained seamless joins):**
    - **`S01→S02`:** `L1` dropped `16.05 → 9.54` (`-40%`), `std` locked `57.8 → 57.7` (was crushed to `55.1`), zero left/right edge shift on 3× diff heatmap.
    - **`S02→S03` & `S05→S06`:** Eliminated 18-frame contrast washout and start-of-extension softness at 1:1 `1344×768` inspection (`S05→S06` `std` `66.3 → 65.7`).
+
+### 11. Optional Anime Cadence Node (`MiniMaxH3AnimeCadence` — Animation on Twos) (2026-12-26)
+
+- Added `cadence_nodes.py` (`MiniMaxH3AnimeCadence`) registered in `__init__.py` and wired right before `CreateVideo` (after `MiniMaxH3SeamlessExtendStitch` so seamless extensions never feed stepped overlap frames) across `06_MiniMax_H3_Ultra_V2.1.json` (node `98`), `07_MiniMax_H3_RefPack_RAMP_Studio.json` (node `111`), and all 4 H3 Studio video recipes (`/mnt/d/ai/h3-studio/recipes/*/recipe.json` + `graph.json` node `50c`, zero-cost pruned when `off`).
+- **Modes (`default = off`):** `on_twos (12fps classic)`, `adaptive_twos (12/24fps smart)` (holds 12fps character cels while switching full-frame camera pans and high-energy impact flashes to 24fps ones), and `on_threes (8fps limited)`, with automatic hard-cut phase reset (`cut_threshold`) and optional 24fps 35mm projector grain (`film_grain_24fps`).
+- **Live E2E Verification (`ComfyUI` + `H3 Studio`):**
+  - `768p` `153f` action clip (`on_twos` / `adaptive_twos`): `153f → 77` unique cels (`12.1 fps`, `1` cut reset, `4` 1s flash/pan frames in `adaptive_twos`, `1.2–1.4s` total), exact `1344×768 @ 24fps`, `6.375s` A/V sync.
+  - Full H3 Studio `h3_ultra_pi15` `3s` `on_twos` generation: `73f → 37` unique cels (`220 ms` node overhead), exact `3.042s` A/V sync, alternating `dPrev = [0.03, 10.53, 0.04, 10.61, ...]`; Rust `cargo test`: `6 passed, 0 failed`.

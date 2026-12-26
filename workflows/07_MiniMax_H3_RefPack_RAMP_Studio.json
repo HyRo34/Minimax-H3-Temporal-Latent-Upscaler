@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 110,
-  "last_link_id": 142,
+  "last_node_id": 111,
+  "last_link_id": 143,
   "nodes": [
     {
       "id": 82,
@@ -3059,7 +3059,7 @@
           "localized_name": "images",
           "name": "images",
           "type": "IMAGE",
-          "link": 140
+          "link": 143
         },
         {
           "localized_name": "audio",
@@ -3986,6 +3986,53 @@
         60,
         24.0
       ]
+    },
+    {
+      "id": 111,
+      "type": "MiniMaxH3AnimeCadence",
+      "pos": [
+        2820,
+        1020
+      ],
+      "size": [
+        350,
+        185
+      ],
+      "flags": {},
+      "order": 105,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 140
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            143
+          ]
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "Anime Cadence (On Twos \u00b7 Optional)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3AnimeCadence"
+      },
+      "widgets_values": [
+        "off",
+        0.18,
+        0.55,
+        0.0,
+        0
+      ]
     }
   ],
   "links": [
@@ -4729,7 +4776,7 @@
       140,
       109,
       0,
-      44,
+      111,
       0,
       "IMAGE"
     ],
@@ -4740,6 +4787,14 @@
       44,
       1,
       "AUDIO"
+    ],
+    [
+      143,
+      111,
+      0,
+      44,
+      0,
+      "IMAGE"
     ]
   ],
   "groups": [
@@ -4825,7 +4880,7 @@
         2800,
         15,
         390,
-        1005
+        1215
       ],
       "color": "#3f789e",
       "font_size": 24,
