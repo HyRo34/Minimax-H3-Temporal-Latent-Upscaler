@@ -750,6 +750,22 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertGreaterEqual(dils_ramp[1], 2, "Ramping lunge block 1 touching 4x block 2 must promote to >=2x.")
         self.assertEqual(dils_ramp[3], 1, "Calm block 3 touching 4x block 2 must stay 1x.")
 
+    def test_auto_pass2_and_3_token_gating(self):
+        dm = _TinyMockH3Model(num_blocks=12, hidden=64)
+        eng = hourglass_nodes.TemporalHourglassEngine(dm, mode="temporal_phase_pure", pass_scope="auto_pass2_and_3")
+        # Pass 1 never merges.
+        self.assertFalse(eng._pass_allows_hourglass(1, 0.90, cur_vid_tokens=40000, has_context_window=True))
+        # Small 5s 480p Pass 2 (<24K tokens, no ContextWindows) auto-skips.
+        self.assertFalse(eng._pass_allows_hourglass(2, 0.75, cur_vid_tokens=12480, has_context_window=False))
+        # Heavy Pass 2 (>=24K tokens) or multi-window Pass 2 auto-activates.
+        self.assertTrue(eng._pass_allows_hourglass(2, 0.75, cur_vid_tokens=30030, has_context_window=False))
+        self.assertTrue(eng._pass_allows_hourglass(2, 0.75, cur_vid_tokens=16000, has_context_window=True))
+        # Pass 3 (HD) always activates regardless of token count.
+        self.assertTrue(eng._pass_allows_hourglass(3, 0.72, cur_vid_tokens=10000, has_context_window=False))
+        # Explicit pass2_only still forces Pass 2 even below 24K.
+        eng_p2 = hourglass_nodes.TemporalHourglassEngine(dm, mode="temporal_phase_pure", pass_scope="pass2_only")
+        self.assertTrue(eng_p2._pass_allows_hourglass(2, 0.75, cur_vid_tokens=12480, has_context_window=False))
+
 
 if __name__ == "__main__":
     unittest.main()

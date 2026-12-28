@@ -29,6 +29,7 @@ from . import probes as _probes
 HOURGLASS_WRAPPER_KEY = "minimax_h3_temporal_hourglass"
 HOURGLASS_STATE_KEY = "_h3_temporal_hourglass_call_state"
 HOURGLASS_HINT_KEY = "_h3_temporal_hourglass_cfg"
+AUTO_PASS2_MIN_TOKENS = 24000
 
 
 def _make_merged_layout(layout: Any, va: int, merged_len: int) -> Any:
@@ -94,13 +95,24 @@ class TemporalHourglassEngine:
             self._logged_once.add(key)
             logging.info(msg, *args)
 
-    def _pass_allows_hourglass(self, pass_id: int, sigma: float) -> bool:
+    def _pass_allows_hourglass(
+        self,
+        pass_id: int,
+        sigma: float,
+        *,
+        cur_vid_tokens: int = 0,
+        has_context_window: bool = False,
+    ) -> bool:
         if self.mode == "off":
             return False
         if not (self.end_sigma - 1e-6 <= sigma <= self.start_sigma + 1e-6):
             return False
         if self.pass_scope == "auto_pass2_and_3":
-            return pass_id in (2, 3)
+            if pass_id == 3:
+                return True
+            if pass_id == 2:
+                return bool(has_context_window) or int(cur_vid_tokens) >= AUTO_PASS2_MIN_TOKENS
+            return False
         if self.pass_scope == "pass2_only":
             return pass_id == 2
         if self.pass_scope == "pass3_only":
@@ -171,6 +183,28 @@ class TemporalHourglassEngine:
             cols=cols if cols > 0 else None,
         )
         pass_id = self._infer_pass_id(opts, sigma, meta=meta, cur_area=lat_h * lat_w)
+        cur_vid_tokens = int(t_steps) * int(rows) * int(cols)
+        has_context_window = self._window_indices(opts, t_steps) is not None
+        allow_merge = self._pass_allows_hourglass(
+            pass_id,
+            sigma,
+            cur_vid_tokens=cur_vid_tokens,
+            has_context_window=has_context_window,
+        )
+        if (
+            not allow_merge
+            and self.mode != "off"
+            and self.pass_scope == "auto_pass2_and_3"
+            and pass_id == 2
+            and cur_vid_tokens > 0
+            and (self.end_sigma - 1e-6 <= sigma <= self.start_sigma + 1e-6)
+        ):
+            self._log_once(
+                f"auto_p2_skip:{cur_vid_tokens}",
+                "[MiniMaxH3TemporalHourglass] Auto-skipping Pass-2 merge (%d video tokens < %d PCIe-bound floor; keeping Pass 2 native).",
+                cur_vid_tokens,
+                AUTO_PASS2_MIN_TOKENS,
+            )
 
         call_state = SimpleNamespace(
             pass_id=pass_id,
@@ -184,7 +218,7 @@ class TemporalHourglassEngine:
                 )
                 and self._is_final_pass1_step(opts, sigma)
             ),
-            allow_merge=self._pass_allows_hourglass(pass_id, sigma),
+            allow_merge=allow_merge,
             video_fp=_probes.latent_fingerprint(vid_x) if torch.is_tensor(vid_x) else "",
             meta=meta,
             active_plan=None,
@@ -546,7 +580,12 @@ class MiniMaxH3TemporalHourglass(io.ComfyNode):
                     "pass_scope",
                     options=cls.PASS_SCOPES,
                     default="auto_pass2_and_3",
-                    tooltip="Passes where Hourglass merges tokens (Pass 1 never merges under auto_pass2_and_3; it only captures Block-28 probes if enabled).",
+                    tooltip=(
+                        "Passes where Hourglass merges tokens. Under 'auto_pass2_and_3' (recommended), "
+                        "Pass 1 never merges (probe capture only), Pass 3 always merges, and Pass 2 "
+                        "auto-engages only when >=24K video tokens or multi-window ContextWindows is active "
+                        "(auto-skipping small PCIe-bound 5s Pass-2 crops)."
+                    ),
                 ),
                 io.Int.Input("first_blocks", default=4, min=0, max=49, step=1),
                 io.Int.Input("last_blocks", default=20, min=0, max=49, step=1),

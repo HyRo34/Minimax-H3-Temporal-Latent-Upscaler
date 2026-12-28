@@ -4076,7 +4076,7 @@
       },
       "widgets_values": [
         "off",
-        "pass3_only",
+        "auto_pass2_and_3",
         4,
         20,
         35.0,
