@@ -821,7 +821,9 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_2step_polish",
                         "distilled_1step_polish",
                         "turbo_1step_hd",
+                        "turbo_1step_hd_strong",
                         "turbo_2step_hd",
+                        "turbo_2step_hd_stable",
                         "taomate_1step",
                         "taomate_2step",
                         "flashgen_1step_hd",
@@ -870,8 +872,10 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
     }
 
     _STATIC_SCHEDULES = {
-        "turbo_1step_hd": [0.72, 0.0],
+        "turbo_1step_hd": [0.58, 0.0],
+        "turbo_1step_hd_strong": [0.72, 0.0],
         "turbo_2step_hd": [0.80, 0.632, 0.0],
+        "turbo_2step_hd_stable": [0.58, 0.30, 0.0],
         "flashgen_5step": [1.0, 0.9770, 0.9385, 0.8608, 0.6614, 0.0],
         "flashgen_6step": [1.0, 0.9836, 0.9600, 0.9231, 0.8571, 0.6667, 0.0],
         "flashgen_4step": [1.0, 0.965517, 0.888889, 0.679245, 0.0],

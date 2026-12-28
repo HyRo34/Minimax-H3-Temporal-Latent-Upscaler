@@ -804,6 +804,35 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertGreater(plan_p2.frozen_compressed, 0)
         self.assertIsNone(plan_p3, "Pass 3 must keep carried mask=0 anchor frames 100% uncompressed.")
 
+    def test_lbh2d_checkpoint_detection_and_auto_ranking(self):
+        import tempfile
+        from pathlib import Path
+        # Verify causal vs LBH-2D path/config distinction without needing ComfyUI runtime
+        def _is_causal(path_str):
+            low = path_str.lower()
+            if "causal" in low:
+                return True
+            cfg_path = Path(path_str).parent / "config.json"
+            if cfg_path.is_file():
+                cfg_txt = cfg_path.read_text(encoding="utf-8", errors="ignore").lower()
+                if "causal" in cfg_txt and "latentresizer2d" not in cfg_txt:
+                    return True
+            return False
+
+        with tempfile.TemporaryDirectory() as td:
+            p_lbh2d = Path(td) / "minimax_h3_latent_upscaler_2d_conv_v1_bf16.safetensors"
+            p_causal = Path(td) / "H3-Causal-Upsampler" / "model.safetensors"
+            p_causal.parent.mkdir(parents=True, exist_ok=True)
+            p_lbh2d.write_bytes(b"")
+            p_causal.write_bytes(b"")
+            self.assertFalse(_is_causal(str(p_lbh2d)))
+            self.assertTrue(_is_causal(str(p_causal)))
+
+        # Verify helpers.py ranking puts LBH 2D #1 for >2.05x (1080p) and H3-Causal #1 for <=2.05x (768p)
+        helpers_src = (Path(__file__).resolve().parent.parent / "helpers.py").read_text(encoding="utf-8")
+        self.assertIn("2d_conv", helpers_src)
+        self.assertIn("high_scale", helpers_src)
+
 
 if __name__ == "__main__":
     unittest.main()

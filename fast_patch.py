@@ -877,7 +877,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
                                     if cls_name == "MiniMaxH3":
                                         continue
-                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL")
+                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "LBH2DSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL")
                                     if is_te_or_aux:
                                         lm.model_unload()
                                         model_management.current_loaded_models.pop(idx_m)

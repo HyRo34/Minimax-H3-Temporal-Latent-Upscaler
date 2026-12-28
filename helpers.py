@@ -125,14 +125,16 @@ def _resolve_spatial_checkpoint(selection, spatial_scale=1.0):
     if choice != "auto":
         return _resolve_folder_file(SPATIAL_MODELS, choice), choice
 
-    prefer_taomate = float(spatial_scale or 1.0) > 2.05
+    high_scale = float(spatial_scale or 1.0) > 2.05
 
     def _rank(name):
         low = name.lower()
         if "causal" in low and ("h3" in low or "upsampl" in low or "upscal" in low):
-            score = 7
+            score = 7 if high_scale else 8
+        elif ("2d_conv" in low or ("2d" in low and "upscal" in low)) and ("h3" in low or "minimax" in low):
+            score = 9 if high_scale else 7
         elif "taomate" in low and ("upscal" in low or "refvsr" in low):
-            score = 8 if prefer_taomate else 6
+            score = 8 if high_scale else 6
         elif "minimax" in low and "h3" in low:
             score = 4
         elif "h3" in low or "minimax" in low:
