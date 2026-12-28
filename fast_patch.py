@@ -783,10 +783,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
                             max_win_t = max(7, ((raw_t - 2) // 5) * 5 + 2)
                             if max_win_t < t_lat:
-                                # Full-length IC video refs and short high-res Pass-3 refine windows (<=22t, e.g. 1088p+)
-                                # are already anchored by Pass 1+2, so 2t (5f) pyramid overlap cuts window count ~40%
-                                # while staying seam-free on 10s+ clips.
-                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17 or (is_refine and max_win_t <= 22)) else 7
+                                # Keep a full 7t (22f) pyramid overlap on Pass-3 HD windows (>=17t) so 1080p
+                                # ContextWindow boundaries crossfade smoothly without 1-frame background/belt pops;
+                                # only drop to 2t when IC video refs are active or the window itself is <17t.
+                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17) else 7
                                 # Shrink window to minimal 5*k+2 size keeping the same window count (avoids wasted overlap)
                                 stride_max = max(1, max_win_t - ov_t)
                                 n_wins = max(2, math.ceil((t_lat - ov_t) / stride_max))

@@ -493,7 +493,7 @@
       "widgets_values": [
         "none",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)",
+        "pass1_and_pass2",
         "none",
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
@@ -1318,9 +1318,9 @@
       "widgets_values": [
         "minimax_h3\\minimax_pi_h3_1_5_4step_fl2va_pruned_rank_64_fp16.safetensors",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)",
-        "none",
-        1.0,
+        "pass1_and_pass2",
+        "minimax_h3\\minimax_h3_fl2v_turbo_silver_dareties_comfy_full_v3.1_frobenius.safetensors",
+        0.85,
         "pass3_only",
         "none",
         1.0,

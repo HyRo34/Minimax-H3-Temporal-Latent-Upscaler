@@ -412,7 +412,11 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         if target_hw == (int(video.shape[-2]), int(video.shape[-1])):
             target_hw = None
         needs_spatial = spatial_scale > 1.0 and target_hw is not None
-        spatial_path, spatial_name = _resolve_spatial_checkpoint(spatial_checkpoint) if needs_spatial else (None, None)
+        spatial_path, spatial_name = (
+            _resolve_spatial_checkpoint(spatial_checkpoint, spatial_scale=spatial_scale)
+            if needs_spatial
+            else (None, None)
+        )
 
         # Fast-path 1x calm passthrough -> Pass 2 auto-skips in 0 steps
         if not needs_temporal and not needs_spatial:
