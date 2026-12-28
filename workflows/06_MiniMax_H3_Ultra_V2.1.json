@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 99,
-  "last_link_id": 120,
+  "last_node_id": 100,
+  "last_link_id": 121,
   "nodes": [
     {
       "id": 1,
@@ -558,6 +558,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -587,7 +595,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         true,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -613,7 +622,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + H3-Causal HD\n- **Text Encoder Looping (`TEL` ON by default, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`, `+3\u20135s` TE, `0%` DiT overhead) with persistent **Vision Cache** across 8 GB reloads. Dramatically improves multi-beat motion & audio clarity with zero over-baking.\n- **Pass 1 (`piflow_4step`, `~1.2\u20131.5 min` warm 5s `480p`)**: Official 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`, `exclude_audio=False`). Preserves skin pores, freckles, crisp 2D ink, and `<Picture>` Ref2V identity.\n- **Optional RAMP Ref Attention (Node 91, OFF by default)**: Expand & enable for 360\u00b0 panoramas or multi-ref control (`dense_ck_key_bias` via `comfy-kitchen`, ~0s slowdown vs stock!). Keep `<Pic 1>` character at `1.0`, dial down over-constraining `<Pic 2>` room/360\u00b0 refs to `0.25 -> 0.15` + `ref_bg_suppress=0.50`.\n- **Pass 2 V3 De-Smear (`~0.4\u20130.7 min`)**: `auto_adaptive_4x` + `distilled_1step_desmear` clears fast-motion 4\u00d7 VAE smear and auto-skips calm clips in `0` steps.\n- **Pass 3 Generative HD (`~2.7\u20133.5 min` total)**: `H3-Causal-Upsampler` (`auto` prefers H3-Causal > TaoMate > LBH) `1.6\u00d7` (`1344\u00d7768`) + HD Ref2V re-encoding + `turbo_1step_hd` (`[0.58, 0.0]`).\n- **Anti-Overbake Pass-3 Upgrade (Optional)**: In Node 81, set `passes_1 = pass1_and_pass2` and load `Silver DARE-TIES v3.1 @ 0.85` (or `LightX2V-8s @ 0.75`) in `lora_2` (`pass3_only`) for zero bokeh crunch / speckles at 200% zoom.\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
+        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`piflow_4step`) & Pass 2 (`auto_adaptive_4x`)**: 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd` (`[0.58, 0.0]`) + Guidance-Free `FreSca` (`low=0.50, high=1.15, cutoff=0.25`, `<1s` overhead, 1-click `off` toggle).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<220px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -1138,7 +1147,7 @@
     },
     {
       "id": 14,
-      "type": "VAELoader",
+      "type": "MiniMaxH3CrispVAELoader",
       "pos": [
         940,
         275
@@ -1175,13 +1184,12 @@
           ]
         }
       ],
-      "title": "Video VAE (Sol-H3 INT8)",
+      "title": "Video VAE (CrispVAE All-in-One INT8)",
       "properties": {
-        "Node name for S&R": "VAELoader",
-        "cnr_id": "comfy-core"
+        "Node name for S&R": "MiniMaxH3CrispVAELoader"
       },
       "widgets_values": [
-        "minimax_h3_sol_vae_int8_convrot.safetensors"
+        "minimax_h3_crispvae_enc_int8_convrot.safetensors"
       ]
     },
     {
@@ -1551,6 +1559,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1580,7 +1596,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         false,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#333",
       "bgcolor": "#222"
@@ -3762,7 +3779,7 @@
         true,
         0.0
       ],
-      "title": "Temporal VAE Decode (Sol-H3)"
+      "title": "Temporal VAE Decode (CrispVAE)"
     },
     {
       "id": 42,
@@ -4516,8 +4533,7 @@
             35,
             46,
             48,
-            74,
-            76
+            121
           ]
         }
       ],
@@ -4541,6 +4557,121 @@
         0,
         1.0,
         0.0
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 100,
+      "type": "MiniMaxH3Pass3FreqAnchor",
+      "pos": [
+        2340,
+        865
+      ],
+      "size": [
+        370,
+        210
+      ],
+      "flags": {},
+      "order": 43,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 121
+        },
+        {
+          "localized_name": "mode",
+          "name": "mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "low_scale",
+          "name": "low_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "low_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "high_scale",
+          "name": "high_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "high_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cutoff",
+          "name": "cutoff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cutoff"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "butterworth_order",
+          "name": "butterworth_order",
+          "shape": 7,
+          "type": "INT",
+          "widget": {
+            "name": "butterworth_order"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "preserve_norm",
+          "name": "preserve_norm",
+          "shape": 7,
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "preserve_norm"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "min_sigma",
+          "name": "min_sigma",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "min_sigma"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MODEL",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            74,
+            76
+          ]
+        }
+      ],
+      "title": "Pass 3 FreSca Anchor (Low=0.50 \u00b7 High=1.15 \u00b7 <1s)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
+      },
+      "widgets_values": [
+        "freq_split",
+        0.5,
+        1.15,
+        0.25,
+        2,
+        true,
+        0.2
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -5109,7 +5240,7 @@
     ],
     [
       74,
-      99,
+      100,
       0,
       49,
       0,
@@ -5125,7 +5256,7 @@
     ],
     [
       76,
-      99,
+      100,
       0,
       50,
       0,
@@ -5450,6 +5581,14 @@
       99,
       0,
       "MODEL"
+    ],
+    [
+      121,
+      99,
+      0,
+      100,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -5572,12 +5711,12 @@
     },
     {
       "id": 10,
-      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / TAOMATE + NATURAL HD REFINE (768p)",
+      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / LBH 2D + FRESCA HD REFINE (768p / 1080p)",
       "bounding": [
         2320,
         15,
         410,
-        840
+        1085
       ],
       "color": "#7a4444",
       "font_size": 24,

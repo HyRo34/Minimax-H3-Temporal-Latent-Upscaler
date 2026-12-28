@@ -824,6 +824,7 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "turbo_1step_hd_strong",
                         "turbo_2step_hd",
                         "turbo_2step_hd_stable",
+                        "turbo_2step_hd_graft",
                         "taomate_1step",
                         "taomate_2step",
                         "flashgen_1step_hd",
@@ -876,6 +877,7 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
         "turbo_1step_hd_strong": [0.72, 0.0],
         "turbo_2step_hd": [0.80, 0.632, 0.0],
         "turbo_2step_hd_stable": [0.58, 0.30, 0.0],
+        "turbo_2step_hd_graft": [0.66, 0.30, 0.0],
         "flashgen_5step": [1.0, 0.9770, 0.9385, 0.8608, 0.6614, 0.0],
         "flashgen_6step": [1.0, 0.9836, 0.9600, 0.9231, 0.8571, 0.6667, 0.0],
         "flashgen_4step": [1.0, 0.965517, 0.888889, 0.679245, 0.0],
@@ -1465,10 +1467,11 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
     @classmethod
     @torch.no_grad()
     def _decode_chunked_noncausal(cls, vae, video, starts):
-        """Decode Sol-H3-VAE (noncausal=True) in 5-latent block-aligned windows with a 1-block halo.
+        """Decode Sol-H3-VAE / CrispVAE (noncausal=True) in 5-latent block-aligned windows with a 1-block halo.
 
         Prevents 8 GB VRAM OOM and 10+ GB RAM spikes on long 10s+ 4x-expanded clips while matching
-        NonCausalViT3DDecoder's exact local 2-block (block=5, time_shift=2) receptive field.
+        NonCausalViT3DDecoder's exact local 2-block (block=5, time_shift=2) receptive field and preserving
+        CrispVAE's clip-wide ContentAnchor2D and causal DetailHead state across chunks.
         """
         fsm = vae.first_stage_model
         vae.throw_exception_if_invalid()
@@ -1476,6 +1479,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         frames_per_block = block_t * int(fsm.vae_ratio_t) - int(fsm.decoder.frames_to_trim)
         total_t = int(video.shape[2])
         num_blocks = (total_t + block_t - 1) // block_t
+        is_crisp = bool(getattr(fsm.decoder, "use_anchor", False) or getattr(fsm.decoder, "use_detail", False))
         # Dynamically size Sol-H3-VAE windows from free VRAM (after UNET unload, 52t-65t at 1344x768
         # uses only ~2.8-3.4 GB peak VRAM and runs ~16% faster with zero chunk seam in a single pass).
         free_gb = 4.0
@@ -1485,13 +1489,14 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         area_scale = max(0.5, px_area / float(1344 * 768))
         # Keep Sol-H3-VAE safely below WDDM spill on 8 GB GPUs at 1080p/2K
         # (~0.38 GB per 5-latent block * area_scale on top of ~1.9 GB VAE weights + display reserve).
-        usable_act_gb = max(1.2, free_gb - 2.4)
-        if free_gb >= 5.2 * area_scale:
+        gb_per_block = (0.46 if is_crisp else 0.38) * area_scale
+        usable_act_gb = max(1.2, free_gb - (2.6 if is_crisp else 2.4))
+        if free_gb >= (5.8 if is_crisp else 5.2) * area_scale:
             core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
-        elif free_gb >= 3.8 * area_scale:
+        elif free_gb >= (4.3 if is_crisp else 3.8) * area_scale:
             core_blocks = 9   # up to 45 latent tokens
         else:
-            max_total_blocks = max(3, int(usable_act_gb / (0.38 * area_scale)))
+            max_total_blocks = max(3, int(usable_act_gb / max(0.15, gb_per_block)))
             if num_blocks <= max_total_blocks:
                 core_blocks = num_blocks
             else:
@@ -1516,43 +1521,73 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
             latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
 
-            for core_b0 in range(0, num_blocks, core_blocks):
-                if keep_cursor >= num_keep:
-                    break
-                core_b1 = min(num_blocks, core_b0 + core_blocks)
-                core_f0 = core_b0 * frames_per_block
-                core_f1 = min(full_shape[2], core_b1 * frames_per_block)
-                if starts[keep_cursor] >= core_f1:
-                    continue
+            # When chunking CrispVAE on long 1080p clips, precompute the exact clip-wide ContentAnchor2D
+            # once across all frames (time-chunked) so every window shares identical stationary detail anchors.
+            orig_anchor_fwd = None
+            clip_anchors = None
+            if (
+                halo_blocks > 0
+                and getattr(fsm.decoder, "use_anchor", False)
+                and hasattr(fsm.decoder, "anchor")
+            ):
+                clip_anchors = []
+                for b_idx in range(video.shape[0]):
+                    pqc_parts = []
+                    for t_i in range(0, total_t, 15):
+                        z_seg = video[b_idx:b_idx + 1, :, t_i:t_i + 15].to(device=vae.device, dtype=vae.vae_dtype)
+                        z_seg = z_seg * latents_std + latents_mean
+                        pqc_parts.append(fsm.post_quant_conv(z_seg))
+                    z_pqc_full = torch.cat(pqc_parts, dim=2)
+                    del pqc_parts
+                    clip_anchors.append(fsm.decoder.anchor(z_pqc_full, fsm.decoder.x_embedder))
+                    del z_pqc_full
+                orig_anchor_fwd = fsm.decoder.anchor.forward
 
-                win_b0 = max(0, core_b0 - halo_blocks)
-                win_b1 = min(num_blocks, core_b1 + halo_blocks)
-                t0 = win_b0 * block_t
-                t1 = min(total_t, win_b1 * block_t)
-                win_f0 = win_b0 * frames_per_block
+            try:
+                for core_b0 in range(0, num_blocks, core_blocks):
+                    if keep_cursor >= num_keep:
+                        break
+                    core_b1 = min(num_blocks, core_b0 + core_blocks)
+                    core_f0 = core_b0 * frames_per_block
+                    core_f1 = min(full_shape[2], core_b1 * frames_per_block)
+                    if starts[keep_cursor] >= core_f1:
+                        continue
 
-                chunk_z = video[:, :, t0:t1].to(device=vae.device, dtype=vae.vae_dtype)
-                chunk_z = chunk_z * latents_std + latents_mean
-                for b_idx in range(chunk_z.shape[0]):
-                    for local_f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(chunk_z[b_idx:b_idx + 1])):
-                        global_f0 = win_f0 + int(local_f0)
-                        global_f1 = global_f0 + int(part.shape[2])
-                        if global_f1 <= core_f0 or global_f0 >= core_f1:
-                            continue
-                        local_idx = []
-                        start_keep = keep_cursor
-                        while keep_cursor < num_keep and starts[keep_cursor] < min(global_f1, core_f1):
-                            if starts[keep_cursor] >= max(global_f0, core_f0):
-                                local_idx.append(starts[keep_cursor] - global_f0)
-                                keep_cursor += 1
-                            else:
-                                break
-                        if local_idx:
-                            selected = part[:, :, local_idx, :, :]
-                            output_buffer[b_idx:b_idx + 1, :, start_keep:keep_cursor, :, :].copy_(
-                                fsm._finalize_pixels(selected)
-                            )
-                del chunk_z
+                    win_b0 = max(0, core_b0 - halo_blocks)
+                    win_b1 = min(num_blocks, core_b1 + halo_blocks)
+                    t0 = win_b0 * block_t
+                    t1 = min(total_t, win_b1 * block_t)
+                    win_f0 = win_b0 * frames_per_block
+
+                    chunk_z = video[:, :, t0:t1].to(device=vae.device, dtype=vae.vae_dtype)
+                    chunk_z = chunk_z * latents_std + latents_mean
+                    for b_idx in range(chunk_z.shape[0]):
+                        if clip_anchors is not None:
+                            _a_cached = clip_anchors[b_idx]
+                            fsm.decoder.anchor.forward = lambda _z, _emb, _a=_a_cached: _a
+                        for local_f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(chunk_z[b_idx:b_idx + 1])):
+                            global_f0 = win_f0 + int(local_f0)
+                            global_f1 = global_f0 + int(part.shape[2])
+                            if global_f1 <= core_f0 or global_f0 >= core_f1:
+                                continue
+                            local_idx = []
+                            start_keep = keep_cursor
+                            while keep_cursor < num_keep and starts[keep_cursor] < min(global_f1, core_f1):
+                                if starts[keep_cursor] >= max(global_f0, core_f0):
+                                    local_idx.append(starts[keep_cursor] - global_f0)
+                                    keep_cursor += 1
+                                else:
+                                    break
+                            if local_idx:
+                                selected = part[:, :, local_idx, :, :]
+                                output_buffer[b_idx:b_idx + 1, :, start_keep:keep_cursor, :, :].copy_(
+                                    fsm._finalize_pixels(selected)
+                                )
+                    del chunk_z
+            finally:
+                if orig_anchor_fwd is not None:
+                    fsm.decoder.anchor.forward = orig_anchor_fwd
+                clip_anchors = None
 
         if keep_cursor != num_keep:
             raise RuntimeError(f"MiniMaxH3TemporalVAEDecode (Sol-VAE) recovered {keep_cursor} of {num_keep} frames.")
@@ -1580,7 +1615,9 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             except (json.JSONDecodeError, TypeError, ValueError):
                 holds = None
 
-        fsm = getattr(vae, "first_stage_model", None)
+        # Unwrap CrispVAEWrapper (whose __getattr__ delegates to _enc_vae first) so decode uses _dec_vae!
+        dec_vae = getattr(vae, "_dec_vae", None) or vae
+        fsm = getattr(dec_vae, "first_stage_model", None)
         is_noncausal_sol = (
             fsm is not None
             and bool(getattr(fsm, "noncausal", False))
@@ -1588,13 +1625,18 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             and hasattr(fsm.decoder, "iter_decode")
             and video.shape[2] > 1
         )
+        is_crisp_dec = bool(
+            is_noncausal_sol
+            and (getattr(fsm.decoder, "use_anchor", False) or getattr(fsm.decoder, "use_detail", False))
+        )
         try:
             if not holds or all(h == 1 for h in holds):
-                if is_noncausal_sol and video.shape[2] > 65:
+                chunk_thresh = 45 if (is_crisp_dec and int(video.shape[3]) * int(video.shape[4]) > 48 * 84) else 65
+                if is_noncausal_sol and video.shape[2] > chunk_thresh:
                     total_f = int(fsm.decode_output_shape(video.shape)[2])
-                    images = cls._decode_chunked_noncausal(vae, video, list(range(total_f)))
+                    images = cls._decode_chunked_noncausal(dec_vae, video, list(range(total_f)))
                 else:
-                    images = vae.decode(video)
+                    images = dec_vae.decode(video)
                 if images.ndim == 5:
                     images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
             else:
@@ -1606,7 +1648,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
                     expected_total = int(fsm.decode_output_shape(video.shape)[2])
                     if cur != expected_total:
                         raise RuntimeError(f"Hold map sums to {cur} frames, expected {expected_total} from latent.")
-                    images = cls._decode_chunked_noncausal(vae, video, starts)
+                    images = cls._decode_chunked_noncausal(dec_vae, video, starts)
                 else:
                     can_trim = (
                         trim_tail_padding
@@ -1620,9 +1662,9 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
                         expected_total = fsm.decode_output_shape(video.shape)[2]
                         if cur != expected_total:
                             raise RuntimeError(f"Hold map sums to {cur} frames, expected {expected_total} from latent.")
-                        images = cls._decode_trimmed_temporal(vae, video, starts)
+                        images = cls._decode_trimmed_temporal(dec_vae, video, starts)
                     else:
-                        images = vae.decode(video)
+                        images = dec_vae.decode(video)
                         idx_t = torch.tensor(starts, dtype=torch.long)
                         if images.ndim == 5:
                             if cur != images.shape[1]:
@@ -1636,8 +1678,12 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             del images
             return io.NodeOutput(result)
         finally:
-            if hasattr(vae, "patcher"):
-                model_management.unload_model_and_clones(vae.patcher)
+            seen_p = set()
+            for _v in (dec_vae, vae):
+                _p = getattr(_v, "patcher", None)
+                if _p is not None and id(_p) not in seen_p:
+                    seen_p.add(id(_p))
+                    model_management.unload_model_and_clones(_p)
             model_management.soft_empty_cache()
 
 

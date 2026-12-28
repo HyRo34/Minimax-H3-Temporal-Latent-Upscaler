@@ -19,6 +19,7 @@ from .bypass_lora import (
     _H3_STEP_GATED_ACTIVE,
     _estimate_active_bypass_lora_gb,
     _estimate_h3_tokens,
+    _get_forced_pass_id,
     _infer_h3_pass_id,
     _install_fast_bypass_lora_patch,
     _is_zero_noise_tensor,
@@ -762,7 +763,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         noise_in = kwargs.get("noise", args[0] if len(args) > 0 else None)
                         mask_in = kwargs.get("denoise_mask", args[4] if len(args) > 4 else None)
                         is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
-                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
+                        forced_pid = _get_forced_pass_id(getattr(guider, "conds", None))
+                        pass_id = forced_pid if forced_pid is not None else _infer_h3_pass_id(
+                            start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont
+                        )
                         active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
                         excess_lora_gb = max(0.0, active_lora_gb - 0.20)
                         accum_gb = min(0.35, max(0.0, (vid_tok - 120_000) / 600_000.0))
@@ -877,7 +881,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
                                     if cls_name == "MiniMaxH3":
                                         continue
-                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "LBH2DSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL")
+                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "LBH2DSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "MiniMaxH3CrispVideoVAE", "AutoencoderKL")
                                     if is_te_or_aux:
                                         lm.model_unload()
                                         model_management.current_loaded_models.pop(idx_m)
@@ -942,7 +946,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     # stay locked across all 1080p ContextWindows instead of re-hallucinating per window.
                                     try:
                                         guider.model_options["context_handler"] = _H3SequentialContextHandler(
-                                            **ctx_kwargs, sequential_steps=1, sequential_carry=ov_t,
+                                            **ctx_kwargs, sequential_steps=min(max(1, n_steps), 2), sequential_carry=ov_t,
                                         )
                                     except TypeError:
                                         guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)

@@ -99,6 +99,9 @@ def _install_standalone_comfy_stubs():
     lora_mod = ModuleType("comfy.lora")
     lora_conv_mod = ModuleType("comfy.lora_convert")
     wa_mod = ModuleType("comfy.weight_adapter")
+    conds_mod = ModuleType("comfy.conds")
+    conds_mod.CONDRegular = lambda c: SimpleNamespace(cond=c)
+    samplers_mod = ModuleType("comfy.samplers")
     ldm_mod = ModuleType("comfy.ldm")
     minimax_pkg = ModuleType("comfy.ldm.minimax")
     minimax_model = ModuleType("comfy.ldm.minimax.model")
@@ -123,6 +126,8 @@ def _install_standalone_comfy_stubs():
         ("comfy.lora", lora_mod),
         ("comfy.lora_convert", lora_conv_mod),
         ("comfy.weight_adapter", wa_mod),
+        ("comfy.conds", conds_mod),
+        ("comfy.samplers", samplers_mod),
         ("comfy.ldm", ldm_mod),
         ("comfy.ldm.minimax", minimax_pkg),
         ("comfy.ldm.minimax.model", minimax_model),
@@ -654,6 +659,14 @@ class TestTemporalHourglass(unittest.TestCase):
             self.assertEqual(len(hg_nodes), 1, f"{fname}: expected 1 MiniMaxH3TemporalHourglass node")
             self.assertEqual(hg_nodes[0]["widgets_values"][0], expect_mode)
             self.assertEqual(len(hg_nodes[0]["widgets_values"]), 15)
+            if fname in ("06_MiniMax_H3_Ultra_V2.1.json", "07_MiniMax_H3_RefPack_RAMP_Studio.json"):
+                crisp_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3CrispVAELoader"]
+                self.assertEqual(len(crisp_nodes), 1, f"{fname}: expected 1 MiniMaxH3CrispVAELoader node")
+                self.assertEqual(crisp_nodes[0]["widgets_values"][0], "minimax_h3_crispvae_enc_int8_convrot.safetensors")
+                fresca_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3FreqAnchor"]
+                self.assertEqual(len(fresca_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3FreqAnchor node")
+                self.assertEqual(fresca_nodes[0]["widgets_values"][0], "freq_split")
+                self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 7)
             for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
                 self.assertIn(s_id, nodes)
                 self.assertIn(d_id, nodes)
@@ -852,6 +865,231 @@ class TestTemporalHourglass(unittest.TestCase):
         _, _, _, _, static_tok2, synced_per_t2 = bypass_mod._estimate_h3_tokens(lat, None, conds_short)
         self.assertEqual(static_tok2, 1008)
         self.assertEqual(synced_per_t2, 0)
+
+    def test_pass3_step_gated_lora_scopes(self):
+        bypass_mod = importlib.import_module("h3_latent_4x_tools.bypass_lora")
+        # p3_gt and p3_le only allow pass_id == 3
+        for gm in ("p3_gt", "p3_le"):
+            self.assertFalse(bypass_mod._bypass_gate_allows(gm, 0.42, 1, 1.0))
+            self.assertFalse(bypass_mod._bypass_gate_allows(gm, 0.42, 2, 0.75))
+            self.assertTrue(bypass_mod._bypass_gate_allows(gm, 0.42, 3, 0.66))
+            self.assertEqual(bypass_mod._step_gate_weight(gm, 0.42, 1, 0.66), 0.0)
+            self.assertEqual(bypass_mod._step_gate_weight(gm, 0.42, 2, 0.30), 0.0)
+        # On Pass 3: Step 1 (0.66 > 0.42) -> p3_gt=1.0, p3_le=0.0; Step 2 (0.30 <= 0.42) -> p3_gt=0.0, p3_le=1.0
+        self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_gt", 0.42, 3, 0.66), 1.0, places=5)
+        self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_le", 0.42, 3, 0.66), 0.0, places=5)
+        self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_gt", 0.42, 3, 0.30), 0.0, places=5)
+        self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_le", 0.42, 3, 0.30), 1.0, places=5)
+
+    def test_pass3_freq_anchor_fresca_math_and_mask_safety(self):
+        adv_mod = importlib.import_module("h3_latent_4x_tools.advanced_nodes")
+        torch.manual_seed(7)
+        B, C, T, H, W = 1, 24, 6, 32, 48
+        x_ref = torch.randn(B, C, T, H, W)
+        yy = torch.linspace(0, 2 * math.pi, H).view(1, 1, 1, H, 1)
+        xx = torch.linspace(0, 2 * math.pi, W).view(1, 1, 1, 1, W)
+        low_wave = torch.sin(yy) * torch.cos(xx)
+        high_wave = torch.sin(10.0 * yy) * torch.cos(14.0 * xx)
+        x0_low = x_ref + 0.5 * low_wave
+        x0_high = x_ref + 0.5 * high_wave
+
+        # Identity when low_scale == 1 and high_scale == 1
+        ident = adv_mod._apply_freq_split_anchor(x0_low, x_ref, low_scale=1.0, high_scale=1.0, preserve_norm=False)
+        self.assertTrue(torch.equal(ident, x0_low))
+
+        # Damping low frequencies shrinks low-freq delta while boosting high frequencies amplifies high-freq delta
+        out_low = adv_mod._apply_freq_split_anchor(x0_low, x_ref, low_scale=0.4, high_scale=1.3, cutoff=0.22, preserve_norm=False)
+        out_high = adv_mod._apply_freq_split_anchor(x0_high, x_ref, low_scale=0.4, high_scale=1.3, cutoff=0.22, preserve_norm=False)
+        self.assertLess((out_low - x_ref).abs().mean().item(), 0.55 * (x0_low - x_ref).abs().mean().item())
+        self.assertGreater((out_high - x_ref).abs().mean().item(), 1.15 * (x0_high - x_ref).abs().mean().item())
+
+        # Norm preservation keeps per-token 24-D L2 norm close to x0_hat
+        x0_mix = x_ref + 0.4 * low_wave + 0.4 * high_wave
+        out_norm = adv_mod._apply_freq_split_anchor(x0_mix, x_ref, low_scale=0.4, high_scale=1.3, cutoff=0.25, preserve_norm=True)
+        n_orig = x0_mix.pow(2).sum(dim=1).sqrt()
+        n_out = out_norm.pow(2).sum(dim=1).sqrt()
+        self.assertLess((n_out / n_orig.clamp_min(1e-6) - 1.0).abs().mean().item(), 0.03)
+
+        # Carried mask == 0 frames stay bit-for-bit identical to x0_hat
+        mask = torch.ones(1, 1, T, 1, 1)
+        mask[:, :, :2] = 0.0
+        out_masked = adv_mod._apply_freq_split_anchor(x0_mix, x_ref, low_scale=0.3, high_scale=1.5, mask_v=mask)
+        self.assertTrue(torch.allclose(out_masked[:, :, :2], x0_mix[:, :, :2], atol=1e-6))
+        self.assertFalse(torch.allclose(out_masked[:, :, 2:], x0_mix[:, :, 2:], atol=1e-4))
+
+    def test_crispvae_wrapper_unwrap_and_chunked_anchor_reuse(self):
+        tn_mod = importlib.import_module("h3_latent_4x_tools.temporal_nodes")
+        anchor_calls = []
+        seen_anchors = []
+
+        class _MockAnchorMod(nn.Module):
+            def forward(self, z_pqc, x_emb):
+                anchor_calls.append(int(z_pqc.shape[2]))
+                return torch.full((1, 4, int(z_pqc.shape[3]), int(z_pqc.shape[4])), float(z_pqc.shape[2]))
+
+        class _MockCrispDecoder(nn.Module):
+            block = 5
+            frames_to_trim = 3
+            use_anchor = True
+            use_detail = True
+
+            def __init__(self):
+                super().__init__()
+                self.anchor = _MockAnchorMod()
+
+            def x_embedder(self, x):
+                return x
+
+            def iter_decode(self, z_pqc):
+                a = self.anchor(z_pqc, self.x_embedder)
+                seen_anchors.append(float(a.mean().item()))
+                T = int(z_pqc.shape[2])
+                H, W = int(z_pqc.shape[3]) * 16, int(z_pqc.shape[4]) * 16
+                nb = (T + self.block - 1) // self.block
+                f0 = 0
+                for b in range(nb):
+                    t_cur = min(self.block, T - b * self.block)
+                    nf = t_cur * 4 - self.frames_to_trim
+                    part = torch.full((1, 3, nf, H, W), float(b), dtype=torch.float32)
+                    yield f0, part
+                    f0 += nf
+
+        class _MockCrispFSM:
+            noncausal = True
+            vae_ratio_t = 4
+            latents_mean = torch.zeros(24)
+            latents_std = torch.ones(24)
+
+            def __init__(self):
+                self.decoder = _MockCrispDecoder()
+
+            def post_quant_conv(self, z):
+                return z
+
+            def decode_output_shape(self, shape):
+                T = int(shape[2])
+                nb = (T + 4) // 5
+                rem = T - (nb - 1) * 5
+                total_f = (nb - 1) * 17 + (rem * 4 - 3)
+                return (int(shape[0]), 3, total_f, int(shape[3]) * 16, int(shape[4]) * 16)
+
+            def _finalize_pixels(self, x):
+                return x
+
+        dec_vae = SimpleNamespace(
+            first_stage_model=_MockCrispFSM(),
+            device=torch.device("cpu"),
+            vae_dtype=torch.float32,
+            disable_offload=False,
+            patcher=object(),
+            throw_exception_if_invalid=lambda: None,
+            memory_used_decode=lambda shape, dtype: 0,
+        )
+        enc_vae = SimpleNamespace(
+            first_stage_model=SimpleNamespace(noncausal=False),
+            patcher=object(),
+        )
+        wrapper = SimpleNamespace(_enc_vae=enc_vae, _dec_vae=dec_vae, first_stage_model=enc_vae.first_stage_model, patcher=enc_vae.patcher)
+
+        # 77 latent tokens (5*15+2 = 16 blocks -> exceeds core_blocks=13 -> triggers multi-chunk with clip-wide anchor reuse!)
+        video = torch.zeros(1, 24, 77, 4, 4)
+        total_f = dec_vae.first_stage_model.decode_output_shape(video.shape)[2]
+        holds = [2] * (total_f // 2) + ([1] if total_f % 2 else [])
+        unloaded = []
+        orig_load = tn_mod.model_management.load_models_gpu if hasattr(tn_mod.model_management, "load_models_gpu") else None
+        orig_ctx = tn_mod.model_management.cuda_device_context if hasattr(tn_mod.model_management, "cuda_device_context") else None
+        orig_unload = getattr(tn_mod.model_management, "unload_model_and_clones", None)
+        tn_mod.model_management.load_models_gpu = lambda *a, **kw: None
+        tn_mod.model_management.cuda_device_context = lambda *a, **kw: contextlib.nullcontext()
+        tn_mod.model_management.unload_model_and_clones = lambda p: unloaded.append(p)
+        try:
+            res = tn_mod.MiniMaxH3TemporalVAEDecode.execute(
+                {"samples": video}, wrapper, hold_map=json.dumps({"holds": holds}), unload_models_first=False,
+            )
+        finally:
+            if orig_load is not None:
+                tn_mod.model_management.load_models_gpu = orig_load
+            if orig_ctx is not None:
+                tn_mod.model_management.cuda_device_context = orig_ctx
+            if orig_unload is not None:
+                tn_mod.model_management.unload_model_and_clones = orig_unload
+
+        imgs = res.result[0]
+        self.assertEqual(int(imgs.shape[0]), len(holds))
+        # Clip-wide anchor computed ONCE over all 77t and reused identically across all decoded chunks!
+        self.assertEqual(anchor_calls, [77])
+        self.assertGreaterEqual(len(seen_anchors), 2)
+        self.assertTrue(all(abs(v - 77.0) < 1e-4 for v in seen_anchors))
+        # Original anchor restored and both decoder + encoder patchers unloaded
+        self.assertTrue(callable(dec_vae.first_stage_model.decoder.anchor))
+        self.assertIn(dec_vae.patcher, unloaded)
+        self.assertIn(enc_vae.patcher, unloaded)
+
+    def test_face_roi_probe_dis_tracking_autoskip_and_stitch(self):
+        fr_mod = importlib.import_module("h3_latent_4x_tools.face_roi_nodes")
+        adv_mod = importlib.import_module("h3_latent_4x_tools.advanced_nodes")
+        self.assertIsNotNone(fr_mod.MiniMaxH3FaceROICrop.define_schema())
+        self.assertIsNotNone(fr_mod.MiniMaxH3FaceROIStitch.define_schema())
+        self.assertIsNotNone(adv_mod.MiniMaxH3Pass3FreqAnchor.define_schema())
+        probes_mod = importlib.import_module("h3_latent_4x_tools.probes")
+        probes_mod.clear_caches()
+
+        self.assertEqual(fr_mod._h3_valid_frame_count(5), 5)
+        self.assertEqual(fr_mod._h3_valid_frame_count(20), 22)
+        self.assertEqual(fr_mod._h3_valid_frame_count(124), 124)
+
+        # Build synthetic 12-frame 320x480 video with a small moving 64px textured circle (simulated small face)
+        F_n, H, W = 12, 320, 480
+        frames = torch.full((F_n, H, W, 3), 0.25, dtype=torch.float32)
+        face_logits = torch.full((4, 10, 15), -4.0, dtype=torch.float32)
+        for fi in range(F_n):
+            cx = 160 + fi * 6
+            cy = 140 + fi * 2
+            yy, xx = torch.meshgrid(torch.arange(H), torch.arange(W), indexing="ij")
+            dist = ((xx - cx).float().square() + (yy - cy).float().square()).sqrt()
+            in_c = dist < 30.0
+            frames[fi, :, :, 0][in_c] = 0.78
+            frames[fi, :, :, 1][in_c] = 0.62
+            frames[fi, :, :, 2][in_c] = 0.52
+        for ti in range(4):
+            fcx = 160 + (ti * 3) * 6
+            fcy = 140 + (ti * 3) * 2
+            gc = min(14, max(0, int(fcx / W * 15)))
+            gr = min(9, max(0, int(fcy / H * 10)))
+            face_logits[ti, gr, gc] = 4.5
+        probes_mod.store_pass1_probes("test_face_roi", face_map=face_logits, t_steps=4, rows=10, cols=15, sigma=0.66)
+
+        mock_vae = SimpleNamespace(encode=lambda pix: torch.zeros((1, 24, (int(pix.shape[0]) - 5) // 17 * 5 + 2, int(pix.shape[1]) // 16, int(pix.shape[2]) // 16)))
+        cond = [[torch.zeros(1, 4, 16), {"minimax_keyframes": [{"frame": 0}]}]]
+
+        # 1) Auto-skip when min_face_px is tiny (face already considered large enough)
+        res_skip = fr_mod.MiniMaxH3FaceROICrop.execute(
+            frames, mock_vae, cond, enabled=True, detector="h3_face_probe", min_face_px=16, crop_size=256,
+        )
+        plan_skip = json.loads(res_skip.result[2])
+        self.assertTrue(plan_skip["skip"])
+        self.assertEqual(float(res_skip.result[0]["noise_mask"].unbind()[0].abs().sum().item()), 0.0)
+
+        # 2) Active tracking + H3 padding + stitch roundtrip with zero outside-box alteration
+        res_act = fr_mod.MiniMaxH3FaceROICrop.execute(
+            frames, mock_vae, cond, enabled=True, detector="h3_face_probe", min_face_px=220, crop_size=256, pad_ratio=1.6,
+        )
+        plan_act = json.loads(res_act.result[2])
+        self.assertFalse(plan_act["skip"])
+        self.assertEqual(plan_act["padded_frames"], 22)
+        self.assertEqual(len(plan_act["boxes"]), F_n)
+        self.assertNotIn("minimax_keyframes", res_act.result[1][0][1])
+        self.assertEqual(res_act.result[1][0][1].get("_h3_force_pass_id"), 3)
+        bypass_mod = importlib.import_module("h3_latent_4x_tools.bypass_lora")
+        self.assertEqual(bypass_mod._get_forced_pass_id({"positive": [{"_h3_force_pass_id": 3}]}), 3)
+        # Refined faces (slightly warmer shift tested against LAB border color match)
+        refined = (res_act.result[3] * 1.05).clamp(0.0, 1.0)
+        stitched = fr_mod.MiniMaxH3FaceROIStitch.execute(
+            frames, refined, res_act.result[2], feather_ratio=0.20, color_match="lab_mean_std", flow_lock=True, blend_strength=0.9,
+        ).result[0]
+        self.assertEqual(tuple(stitched.shape), tuple(frames.shape))
+        # Far background corner remains bit-exact untouched
+        self.assertTrue(torch.allclose(stitched[:, :20, :20, :], frames[:, :20, :20, :], atol=1e-6))
 
 
 if __name__ == "__main__":

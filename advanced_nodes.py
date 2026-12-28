@@ -718,3 +718,316 @@ class MiniMaxH3SelfLift(io.ComfyNode):
             w_lo * 16, h_lo * 16, w_hi * 16, h_hi * 16, sig, corr,
         )
         return io.NodeOutput({"samples": out_samples})
+
+
+def _apply_freq_split_anchor(
+    x0_v: torch.Tensor,
+    x_ref_v: torch.Tensor,
+    *,
+    low_scale: float = 0.50,
+    high_scale: float = 1.20,
+    cutoff: float = 0.25,
+    order: int = 2,
+    preserve_norm: bool = True,
+    mask_v: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Guidance-free FreSca for Pass 3: split `x0_hat - x_ref` in 2D spatial FFT with a smooth radial Butterworth filter.
+
+    Damps low-frequency layout/wall/color drift (`low_scale`) while preserving or boosting high-frequency
+    micro-detail (`high_scale`), restores per-token 24-D L2 norm to stay on H3's VAE manifold, and keeps
+    carried `mask == 0` frames bit-for-bit untouched.
+    """
+    if abs(float(low_scale) - 1.0) < 1e-6 and abs(float(high_scale) - 1.0) < 1e-6:
+        return x0_v
+    if x0_v.ndim != 5 or x_ref_v.shape != x0_v.shape:
+        return x0_v
+
+    dev = x0_v.device
+    h_lat, w_lat = int(x0_v.shape[-2]), int(x0_v.shape[-1])
+    x0_f = x0_v.float()
+    ref_f = x_ref_v.to(device=dev, dtype=torch.float32)
+    delta = x0_f - ref_f
+
+    fy = torch.fft.fftfreq(h_lat, device=dev, dtype=torch.float32)
+    fx = torch.fft.rfftfreq(w_lat, device=dev, dtype=torch.float32)
+    radius = torch.sqrt(fy[:, None].square() + fx[None, :].square())
+    r_cut = max(1e-4, float(cutoff))
+    lp = 1.0 / (1.0 + (radius / r_cut).pow(2.0 * max(1, int(order))))
+    gain = float(low_scale) * lp + float(high_scale) * (1.0 - lp)
+    gain = gain.view(1, 1, 1, h_lat, fx.shape[0])
+
+    delta_fft = torch.fft.rfft2(delta, dim=(-2, -1))
+    delta_filt = torch.fft.irfft2(delta_fft * gain, s=(h_lat, w_lat), dim=(-2, -1))
+    out = ref_f + delta_filt
+
+    if preserve_norm:
+        tgt_norm = x0_f.pow(2).sum(dim=1, keepdim=True).sqrt().clamp_min(1e-6)
+        cur_norm = out.pow(2).sum(dim=1, keepdim=True).sqrt().clamp_min(1e-6)
+        ratio = (tgt_norm / cur_norm).clamp(0.90, 1.12)
+        out = out * ratio
+
+    if mask_v is not None:
+        m = mask_v.to(device=dev, dtype=torch.float32).clamp(0.0, 1.0)
+        while m.ndim < out.ndim:
+            m = m.unsqueeze(0)
+        if m.shape[2] == out.shape[2]:
+            out = out * m + x0_f * (1.0 - m)
+
+    return out.to(dtype=x0_v.dtype)
+
+
+class MiniMaxH3Pass3FreqAnchor(io.ComfyNode):
+    """Zero-NFE Guidance-Free FreSca: Frequency-Split Pass-3 Anchor locking low-freq geometry while boosting detail."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3Pass3FreqAnchor",
+            display_name="MiniMax H3 Pass-3 Frequency Anchor (FreSca)",
+            category=CATEGORY,
+            description=(
+                "Splits Pass-3 predicted update (x0_hat - x_in) into spatial low/high frequencies via 2D radial "
+                "Butterworth FFT. Damps low-frequency wall/sign/color drift while preserving or boosting micro-detail "
+                "with 24-D per-token norm preservation. Zero extra NFEs (<10 ms/step), CFG=1 & ContextWindow safe."
+            ),
+            inputs=[
+                io.Model.Input("model"),
+                io.Combo.Input(
+                    "mode",
+                    options=["off", "freq_split"],
+                    default="off",
+                    tooltip="off: bypass bit-for-bit; freq_split: apply radial Butterworth low/high anchoring on Pass 3.",
+                ),
+                io.Float.Input(
+                    "low_scale",
+                    default=0.50,
+                    min=0.0,
+                    max=1.5,
+                    step=0.05,
+                    tooltip="Multiplier on low-frequency spatial delta (< cutoff). 0.45-0.60 locks background geometry/color to the upscaled Pass-2 latent.",
+                ),
+                io.Float.Input(
+                    "high_scale",
+                    default=1.15,
+                    min=0.5,
+                    max=2.0,
+                    step=0.05,
+                    tooltip="Multiplier on high-frequency spatial delta (> cutoff). 1.10-1.30 preserves/boosts fine skin, hair, fabric, and edge micro-detail.",
+                ),
+                io.Float.Input(
+                    "cutoff",
+                    default=0.25,
+                    min=0.05,
+                    max=0.50,
+                    step=0.01,
+                    tooltip="Normalized 2D spatial frequency cutoff (Nyquist = 0.50). 0.22-0.28 cleanly separates macro layout from micro-texture.",
+                ),
+                io.Int.Input(
+                    "butterworth_order",
+                    default=2,
+                    min=1,
+                    max=6,
+                    step=1,
+                    optional=True,
+                    tooltip="Butterworth filter steepness (2 = smooth roll-off with zero spatial ringing).",
+                ),
+                io.Boolean.Input(
+                    "preserve_norm",
+                    default=True,
+                    optional=True,
+                    tooltip="Restore per-token 24-D L2 norm toward x0_hat (clamped [0.90, 1.12]) to prevent H3 VAE off-manifold string/hair artifacts.",
+                ),
+                io.Float.Input(
+                    "min_sigma",
+                    default=0.20,
+                    min=0.0,
+                    max=0.95,
+                    step=0.01,
+                    optional=True,
+                    tooltip="Skip frequency anchoring below this sigma (keeps very low-sigma refinement steps untouched if desired).",
+                ),
+            ],
+            outputs=[
+                io.Model.Output(display_name="MODEL"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        model,
+        mode="off",
+        low_scale=0.50,
+        high_scale=1.15,
+        cutoff=0.25,
+        butterworth_order=2,
+        preserve_norm=True,
+        min_sigma=0.20,
+    ):
+        if mode == "off" or (abs(float(low_scale) - 1.0) < 1e-6 and abs(float(high_scale) - 1.0) < 1e-6):
+            return io.NodeOutput(model)
+
+        lo_s = float(low_scale)
+        hi_s = float(high_scale)
+        r_cut = float(cutoff)
+        bw_ord = int(butterworth_order)
+        keep_norm = bool(preserve_norm)
+        s_min = float(min_sigma)
+
+        ref_stack = []
+        logged_steps = set()
+
+        def _extract_vid_tensor(obj, lat_shapes=None):
+            if obj is None:
+                return None
+            if isinstance(obj, NestedTensor):
+                parts = obj.unbind()
+                return parts[0] if parts and torch.is_tensor(parts[0]) and parts[0].ndim == 5 else None
+            if torch.is_tensor(obj) and obj.ndim == 5:
+                return obj
+            if (
+                torch.is_tensor(obj)
+                and obj.ndim == 3
+                and lat_shapes
+                and len(lat_shapes) >= 1
+                and len(lat_shapes[0]) == 5
+            ):
+                v_shape = tuple(int(d) for d in lat_shapes[0])
+                vid_n = math.prod(v_shape[1:])
+                if obj.shape[2] >= vid_n:
+                    return obj[:, :, :vid_n].reshape(v_shape)
+            return None
+
+        def _outer_ref_capture(sample_fn, *args, **kwargs):
+            latent_image = kwargs.get("latent_image")
+            if latent_image is None and len(args) > 1:
+                latent_image = args[1]
+            denoise_mask = kwargs.get("denoise_mask")
+            if denoise_mask is None and len(args) > 4:
+                denoise_mask = args[4]
+            lat_shapes = kwargs.get("latent_shapes")
+            ref_v = _extract_vid_tensor(latent_image, lat_shapes)
+            mask_v = _extract_vid_tensor(denoise_mask, lat_shapes)
+            entry = (
+                ref_v.detach().to(device="cpu", dtype=torch.float16).contiguous() if ref_v is not None else None,
+                mask_v.detach().to(device="cpu", dtype=torch.float16).contiguous() if mask_v is not None else None,
+            )
+            ref_stack.append(entry)
+            logged_steps.clear()
+            try:
+                return sample_fn(*args, **kwargs)
+            finally:
+                ref_stack.pop()
+
+        def _slice_for_window(tensor_5d, target_t, context_window):
+            if tensor_5d is None:
+                return None
+            if int(tensor_5d.shape[2]) == int(target_t):
+                return tensor_5d
+            idx_list = getattr(context_window, "index_list", None) if context_window is not None else None
+            if idx_list and len(idx_list) == int(target_t):
+                idx_t = torch.tensor(idx_list, dtype=torch.long, device=tensor_5d.device)
+                return tensor_5d.index_select(2, idx_t)
+            return None
+
+        def _post_cfg(args):
+            if not ref_stack:
+                return args["denoised"]
+            pass_id, _ = _get_active_pass_context()
+            if pass_id != 3:
+                return args["denoised"]
+            sigma_t = args["sigma"]
+            sig_val = float(sigma_t.flatten()[0].item()) if torch.is_tensor(sigma_t) else float(sigma_t)
+            if sig_val < s_min:
+                return args["denoised"]
+
+            ref_full, mask_full = ref_stack[-1]
+            if ref_full is None:
+                return args["denoised"]
+
+            base_out = args["denoised"]
+            m_opts = args.get("model_options") or {}
+            ctx_win = (m_opts.get("transformer_options") or {}).get("context_window")
+            m_obj = args.get("model")
+            lat_shapes = getattr(m_obj, "latent_shapes", None)
+
+            # Check if sequential carry attached a per-window mask in model_conds
+            active_mask = None
+            cond_list = args.get("cond")
+            if isinstance(cond_list, (list, tuple)):
+                for c_item in cond_list:
+                    mc = c_item.get("model_conds") if isinstance(c_item, dict) else None
+                    if isinstance(mc, dict) and "denoise_mask" in mc:
+                        dm_obj = mc["denoise_mask"]
+                        dm_t = getattr(dm_obj, "cond", None)
+                        if torch.is_tensor(dm_t):
+                            active_mask = _extract_vid_tensor(dm_t, lat_shapes)
+                            break
+
+            def _process_vid(x0_v):
+                ref_win = _slice_for_window(ref_full, x0_v.shape[2], ctx_win)
+                if ref_win is None or ref_win.shape != x0_v.shape:
+                    return x0_v
+                m_win = active_mask
+                if m_win is None and mask_full is not None:
+                    m_win = _slice_for_window(mask_full, x0_v.shape[2], ctx_win)
+                elif m_win is not None and int(m_win.shape[2]) != int(x0_v.shape[2]):
+                    m_win = _slice_for_window(m_win, x0_v.shape[2], ctx_win)
+                out_v = _apply_freq_split_anchor(
+                    x0_v,
+                    ref_win,
+                    low_scale=lo_s,
+                    high_scale=hi_s,
+                    cutoff=r_cut,
+                    order=bw_ord,
+                    preserve_norm=keep_norm,
+                    mask_v=m_win,
+                )
+                step_key = round(sig_val, 3)
+                if step_key not in logged_steps:
+                    logged_steps.add(step_key)
+                    d_rms = float((x0_v.float() - ref_win.to(x0_v.device, torch.float32)).pow(2).mean().sqrt().item())
+                    logging.info(
+                        "[MiniMaxH3Pass3FreqAnchor] Pass-3 FreSca sigma=%.3f low=%.2f high=%.2f cut=%.2f norm=%s delta_rms=%.3f (T=%d).",
+                        sig_val, lo_s, hi_s, r_cut, keep_norm, d_rms, int(x0_v.shape[2]),
+                    )
+                return out_v
+
+            if isinstance(base_out, NestedTensor):
+                parts = list(base_out.unbind())
+                if parts and torch.is_tensor(parts[0]) and parts[0].ndim == 5:
+                    parts[0] = _process_vid(parts[0])
+                    return NestedTensor(tuple(parts))
+                return base_out
+            if (
+                torch.is_tensor(base_out)
+                and base_out.ndim == 3
+                and lat_shapes
+                and len(lat_shapes) >= 1
+                and len(lat_shapes[0]) == 5
+            ):
+                v_shape = tuple(int(d) for d in lat_shapes[0])
+                vid_n = math.prod(v_shape[1:])
+                if base_out.shape[2] >= vid_n:
+                    x0_v = base_out[:, :, :vid_n].reshape(v_shape)
+                    out_v = _process_vid(x0_v)
+                    out = base_out.clone()
+                    out[:, :, :vid_n] = out_v.reshape(base_out.shape[0], 1, vid_n)
+                    return out
+            if torch.is_tensor(base_out) and base_out.ndim == 5:
+                return _process_vid(base_out)
+            return base_out
+
+        m = model.clone()
+        m.add_wrapper_with_key(
+            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+            "MiniMaxH3_bypass_lora_gate",
+            _h3_bypass_gate_wrapper,
+        )
+        m.add_wrapper_with_key(
+            comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+            "MiniMaxH3Pass3FreqAnchor_ref",
+            _outer_ref_capture,
+        )
+        m.set_model_sampler_post_cfg_function(_post_cfg)
+        return io.NodeOutput(m)

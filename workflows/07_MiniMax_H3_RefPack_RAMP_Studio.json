@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 112,
-  "last_link_id": 144,
+  "last_node_id": 113,
+  "last_link_id": 145,
   "nodes": [
     {
       "id": 82,
@@ -475,6 +475,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -504,7 +512,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         true,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -530,7 +539,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Studio 07 \u2014 Dual-Res RefPacks + RAMP + 360\u00b0 Panorama + TEL\n- **Zero-VAE Ref2V Speedup**: `MiniMax H3 RefPack Encode` pre-encodes **both Pass-1 draft (`0.4 MP`) and Pass-3 HD (`1.03 MP`)** latents in one shot and saves a portable `.safetensors` to `models/h3_refpacks/` (BExplains v1 compatible). Flip **Use Saved RefPack = ON** to load in **`0.01s`** with **0 VAE calls** in Pass 1 & Pass 3!\n- **RAMP Attention (`Node 91`, EXPANDED in Column 3)**: Runs on **`comfy-kitchen` (`dense_ck_key_bias`)** at ~0s slowdown vs stock! For **360\u00b0 equirectangular rooms** in `<Picture 2>`, set `panorama_picture_index = 2` on Node 104, keep `<Pic 1>` character at **`1.0 -> 1.0`** (100% identity lock), and dial `<Pic 2>` to **`0.25 -> 0.15`** + `ref_bg_suppress = 0.50` to un-warp the room into clean rectilinear cinema.\n- **TEL + Persistent Vision Cache (`Node 90`)**: Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) + Vision Cache that survives 8 GB TE unload/reload (`2 hit(s)` on prompt tweaks!).\n- **Pass 2 + Pass 3**: V3 Adaptive `4\u00d7` De-Smear (auto-skips calm clips) + `H3-Causal-Upsampler 1.6\u00d7` (`1344\u00d7768`) + **0-VAE Dual-Res HD RefPack cache hit** + `turbo_1step_hd`.\n- **Anti-Overbake Pass 3**: Set Node 81 `passes_1 = pass1_and_pass2` + `lora_2 = Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` (or `LightX2V-8s @ 0.75`) for zero bokeh crunch/speckles."
+        "### Studio 07 \u2014 Dual-Res RefPacks + RAMP + 360\u00b0 Panorama + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`, `1593 MB` staged) for both RefPack encoding and crisp final decode across 768p & 1080p.\n- **Zero-VAE Ref2V Speedup**: `MiniMax H3 RefPack Encode` pre-encodes Pass-1 (`0.4 MP`) & Pass-3 HD (`1.03 MP`) latents into portable `.safetensors` (`models/h3_refpacks/`). Flip **Use Saved RefPack = ON** for `0.01s` loads with **0 VAE calls**.\n- **RAMP Attention (`Node 91`, `dense_ck_key_bias`)**: ~0s slowdown vs stock. For **360\u00b0 equirectangular rooms** in `<Picture 2>`, set `panorama_picture_index = 2`, keep `<Pic 1>` at `1.0 -> 1.0`, and dial `<Pic 2>` to `0.25 -> 0.15` + `ref_bg_suppress = 0.50`.\n- **Pass 2 + Pass 3 + FreSca (`Node 113`)**: V3 Adaptive `4\u00d7` De-Smear + `auto` upscaler (`H3-Causal` 768p / `LBH 2D` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd` (`[0.58, 0.0]`) + Guidance-Free `FreSca` (`low=0.50, high=1.15, cutoff=0.25`, `<1s`).\n- **Hero Opt-Ins**: 2-Step Low-Sigma Graft (`pass3_high_sigma` + optional `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` + `turbo_2step_hd_stable` / `turbo_2step_hd_graft`), or `MiniMaxH3FaceROICrop` + `MiniMaxH3FaceROIStitch` for distant wide-shot faces."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -887,7 +896,7 @@
     },
     {
       "id": 14,
-      "type": "VAELoader",
+      "type": "MiniMaxH3CrispVAELoader",
       "pos": [
         960,
         265
@@ -922,13 +931,12 @@
           ]
         }
       ],
-      "title": "Video VAE (Sol-H3 INT8)",
+      "title": "Video VAE (CrispVAE All-in-One INT8)",
       "properties": {
-        "Node name for S&R": "VAELoader",
-        "cnr_id": "comfy-core"
+        "Node name for S&R": "MiniMaxH3CrispVAELoader"
       },
       "widgets_values": [
-        "minimax_h3_sol_vae_int8_convrot.safetensors"
+        "minimax_h3_crispvae_enc_int8_convrot.safetensors"
       ]
     },
     {
@@ -1300,6 +1308,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1329,7 +1345,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         false,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#333",
       "bgcolor": "#222"
@@ -2995,7 +3012,7 @@
         true,
         0.0
       ],
-      "title": "Temporal VAE Decode (Sol-H3)"
+      "title": "Temporal VAE Decode (CrispVAE)"
     },
     {
       "id": 42,
@@ -4065,8 +4082,7 @@
             35,
             46,
             48,
-            74,
-            76
+            145
           ]
         }
       ],
@@ -4090,6 +4106,121 @@
         0,
         1.0,
         0.0
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 113,
+      "type": "MiniMaxH3Pass3FreqAnchor",
+      "pos": [
+        2360,
+        865
+      ],
+      "size": [
+        370,
+        210
+      ],
+      "flags": {},
+      "order": 43,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 145
+        },
+        {
+          "localized_name": "mode",
+          "name": "mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "low_scale",
+          "name": "low_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "low_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "high_scale",
+          "name": "high_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "high_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cutoff",
+          "name": "cutoff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cutoff"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "butterworth_order",
+          "name": "butterworth_order",
+          "shape": 7,
+          "type": "INT",
+          "widget": {
+            "name": "butterworth_order"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "preserve_norm",
+          "name": "preserve_norm",
+          "shape": 7,
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "preserve_norm"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "min_sigma",
+          "name": "min_sigma",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "min_sigma"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MODEL",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            74,
+            76
+          ]
+        }
+      ],
+      "title": "Pass 3 FreSca Anchor (Low=0.50 \u00b7 High=1.15 \u00b7 <1s)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
+      },
+      "widgets_values": [
+        "freq_split",
+        0.5,
+        1.15,
+        0.25,
+        2,
+        true,
+        0.2
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -4394,7 +4525,7 @@
     ],
     [
       74,
-      112,
+      113,
       0,
       49,
       0,
@@ -4410,7 +4541,7 @@
     ],
     [
       76,
-      112,
+      113,
       0,
       50,
       0,
@@ -4863,6 +4994,14 @@
       112,
       0,
       "MODEL"
+    ],
+    [
+      145,
+      112,
+      0,
+      113,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -4930,12 +5069,12 @@
     },
     {
       "id": 10,
-      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / TAOMATE + NATURAL HD REFINE (768p)",
+      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / LBH 2D + FRESCA HD REFINE (768p / 1080p)",
       "bounding": [
         2340,
         15,
         410,
-        840
+        1085
       ],
       "color": "#7a4444",
       "font_size": 24,

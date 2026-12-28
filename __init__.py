@@ -5,8 +5,13 @@ from . import timeline as _timeline
 from .advanced_nodes import (
     MiniMaxH3ICUpscaleCondition,
     MiniMaxH3LayoutGuidance,
+    MiniMaxH3Pass3FreqAnchor,
     MiniMaxH3SelfLift,
     MiniMaxH3SelfLiftPrep,
+)
+from .face_roi_nodes import (
+    MiniMaxH3FaceROICrop,
+    MiniMaxH3FaceROIStitch,
 )
 from .audio_refine_nodes import (
     MiniMaxH3AudioRefine,
@@ -82,9 +87,12 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3ICUpscaleCondition,
             MiniMaxH3TaoMateUpsamplerLoader,
             MiniMaxH3LayoutGuidance,
+            MiniMaxH3Pass3FreqAnchor,
             MiniMaxH3RefPrune,
             MiniMaxH3SelfLiftPrep,
             MiniMaxH3SelfLift,
+            MiniMaxH3FaceROICrop,
+            MiniMaxH3FaceROIStitch,
             MiniMaxH3TextEncoderLoop,
             MiniMaxH3RefAttention,
             MiniMaxH3RefPackEncode,
