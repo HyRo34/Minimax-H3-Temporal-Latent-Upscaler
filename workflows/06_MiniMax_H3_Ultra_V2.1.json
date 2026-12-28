@@ -622,7 +622,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`piflow_4step`) & Pass 2 (`auto_adaptive_4x`)**: 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd` (`[0.58, 0.0]`) + Guidance-Free `FreSca` (`low=0.50, high=1.15, cutoff=0.25`, `<1s` overhead, 1-click `off` toggle).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<220px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
+        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`piflow_4step`) & Pass 2 (`auto_adaptive_4x`)**: 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]`) + `FreSca + Spatial Sigma` (`low=0.50, high=1.15, temporal_stab=0.25, bg_sigma_scale=0.84` -> Hero/Faces `0.64` / Calm BG `0.54`, `<1s`, `0` graph breaks).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` (`Block-28 -> YuNet` ~3\u00d7 tight zoom) + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<200px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -3507,12 +3507,12 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (turbo_1step_hd \u00b7 or turbo_2step_hd Max)",
+      "title": "Pass 3 Schedule (turbo_1step_hd_hero \u00b7 Hero 0.64 / BG 0.54)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "turbo_1step_hd",
+        "turbo_1step_hd_hero",
         12,
         0.42,
         false
@@ -4372,6 +4372,7 @@
         "euler",
         "beta",
         0,
+        true,
         true
       ]
     },
@@ -4570,7 +4571,7 @@
       ],
       "size": [
         370,
-        210
+        250
       ],
       "flags": {},
       "order": 43,
@@ -4647,6 +4648,26 @@
             "name": "min_sigma"
           },
           "link": null
+        },
+        {
+          "localized_name": "temporal_stab",
+          "name": "temporal_stab",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "temporal_stab"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "bg_sigma_scale",
+          "name": "bg_sigma_scale",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "bg_sigma_scale"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -4660,7 +4681,7 @@
           ]
         }
       ],
-      "title": "Pass 3 FreSca Anchor (Low=0.50 \u00b7 High=1.15 \u00b7 <1s)",
+      "title": "Pass 3 FreSca + Spatial Sigma (Hero=0.64 \u00b7 BG=0.54 \u00b7 Stab=0.25)",
       "properties": {
         "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
       },
@@ -4671,7 +4692,9 @@
         0.25,
         2,
         true,
-        0.2
+        0.2,
+        0.25,
+        0.84
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -5716,7 +5739,7 @@
         2320,
         15,
         410,
-        1085
+        1130
       ],
       "color": "#7a4444",
       "font_size": 24,

@@ -163,6 +163,116 @@ def _detect_yolo_boxes(
     return boxes, confs
 
 
+def _find_yunet_model() -> str | None:
+    """Locate OpenCV YuNet ONNX (`face_detection_yunet_2023mar.onnx`) inside `models/h3_probes/` if present."""
+    try:
+        probe_dir = Path(folder_paths.models_dir) / "h3_probes"
+        if probe_dir.is_dir():
+            for cand in sorted(probe_dir.glob("*yunet*.onnx")):
+                if cand.is_file() and cand.stat().st_size > 1024:
+                    return str(cand)
+    except Exception:
+        pass
+    return None
+
+
+def _refine_boxes_with_yunet(
+    frames_u8: list[np.ndarray],
+    coarse_boxes: list[tuple[float, float, float, float] | None],
+    coarse_confs: list[float],
+    yunet_path: str | None = None,
+    score_thresh: float = 0.40,
+) -> tuple[list[tuple[float, float, float, float] | None], list[float], int]:
+    """Two-stage refinement: tighten coarse Block-28 probe boxes using OpenCV YuNet inside each probe ROI.
+
+    - Eliminates full-frame background false positives by constraining YuNet to the Stage-1 Block-28 ROI.
+    - Adds a 1.25x chin-to-crown headroom factor on tight YuNet bboxes so hair/headbands stay framed.
+    - On missed frames within a shot segment (e.g., extreme blur/turn), scales the coarse box by that
+      segment's median YuNet-to-Block28 size ratio to prevent sudden zoom pops.
+    """
+    if not frames_u8 or not hasattr(cv2, "FaceDetectorYN"):
+        return coarse_boxes, coarse_confs, 0
+    model_path = yunet_path or _find_yunet_model()
+    if not model_path or not Path(model_path).is_file():
+        return coarse_boxes, coarse_confs, 0
+
+    try:
+        detector = cv2.FaceDetectorYN.create(model_path, "", (320, 320), float(score_thresh), 0.3, 5000)
+    except Exception as exc:
+        logging.warning("[MiniMaxH3FaceROICrop] YuNet unavailable (%s); using Stage-1 Block-28 boxes.", exc)
+        return coarse_boxes, coarse_confs, 0
+
+    n_frames = len(frames_u8)
+    img_h, img_w = frames_u8[0].shape[:2]
+    refined: list[tuple[float, float, float, float] | None] = list(coarse_boxes)
+    ref_confs: list[float] = list(coarse_confs)
+    matched_flags = [False] * n_frames
+    ratios: list[float | None] = [None] * n_frames
+    hits = 0
+
+    for i in range(n_frames):
+        cb = coarse_boxes[i]
+        if cb is None:
+            continue
+        cx, cy, cw, ch = cb
+        # Search ROI = 2.4x coarse box (clamped to image bounds, min 128px so YuNet sees full head context)
+        half = max(64.0, max(cw, ch) * 1.20)
+        rx0 = max(0, int(round(cx - half)))
+        ry0 = max(0, int(round(cy - half)))
+        rx1 = min(img_w, int(round(cx + half)))
+        ry1 = min(img_h, int(round(cy + half)))
+        rw, rh = rx1 - rx0, ry1 - ry0
+        if rw < 32 or rh < 32:
+            continue
+        roi_bgr = np.ascontiguousarray(frames_u8[i][ry0:ry1, rx0:rx1, ::-1])
+        detector.setInputSize((rw, rh))
+        _, dets = detector.detect(roi_bgr)
+        if dets is None or len(dets) == 0:
+            continue
+
+        best_det = None
+        best_score = -1.0
+        coarse_r = max(24.0, max(cw, ch) * 0.70)
+        for d in dets:
+            bx, by, bw, bh = float(d[0]), float(d[1]), float(d[2]), float(d[3])
+            sc = float(d[-1])
+            if bw < 14.0 or bh < 14.0 or sc < float(score_thresh):
+                continue
+            dcx = rx0 + bx + 0.5 * bw
+            dcy = ry0 + by + 0.5 * bh
+            dist = math.hypot(dcx - cx, dcy - cy)
+            if dist > coarse_r:
+                continue
+            # Prefer high confidence & proximity to Stage-1 center
+            val = sc / (1.0 + 1.5 * (dist / coarse_r))
+            if val > best_score:
+                best_score = val
+                # Slight upward center bias (-6% bh) + 1.25x headroom to include forehead/hair/headband
+                best_det = (dcx, dcy - 0.06 * bh, bw * 1.25, bh * 1.25, sc)
+
+        if best_det is not None:
+            dcx, dcy, dbw, dbh, sc = best_det
+            refined[i] = (dcx, dcy, dbw, dbh)
+            ref_confs[i] = max(coarse_confs[i], sc)
+            matched_flags[i] = True
+            ratios[i] = float(np.clip(max(dbw, dbh) / max(16.0, max(cw, ch)), 0.25, 1.15))
+            hits += 1
+
+    if hits > 0:
+        # Within each continuous shot segment, scale any YuNet-missed coarse boxes by that segment's median ratio
+        for seg_s, seg_e in _detect_shot_segments(frames_u8):
+            seg_ratios = [ratios[j] for j in range(seg_s, seg_e) if ratios[j] is not None]
+            if not seg_ratios:
+                continue
+            med_r = float(np.median(seg_ratios))
+            for j in range(seg_s, seg_e):
+                if not matched_flags[j] and refined[j] is not None:
+                    cx, cy, cw, ch = refined[j]
+                    refined[j] = (cx, cy, max(20.0, cw * med_r), max(20.0, ch * med_r))
+
+    return refined, ref_confs, hits
+
+
 def _detect_shot_segments(frames_u8: list[np.ndarray], cut_thresh: float = 26.0) -> list[tuple[int, int]]:
     """Split frames into continuous shot segments `[start, end)` so close-up boxes never leak across cuts."""
     n = len(frames_u8)
@@ -255,7 +365,7 @@ def _stabilize_track_with_dis_flow(
                     o_cx, o_cy, o_w, o_h = obs
                     o_fpx = max(o_w, o_h)
                     o_side = o_fpx * float(pad_ratio)
-                    alpha_obs = 0.30 if confs[idx] >= 0.55 else 0.18
+                    alpha_obs = 0.55 if confs[idx] >= 0.75 else (0.30 if confs[idx] >= 0.55 else 0.18)
                     cx_arr[idx] = (1.0 - alpha_obs) * pred_cx + alpha_obs * o_cx
                     cy_arr[idx] = (1.0 - alpha_obs) * pred_cy + alpha_obs * o_cy
                     face_px_arr[idx] = 0.72 * pred_fpx + 0.28 * o_fpx
@@ -545,6 +655,9 @@ class MiniMaxH3FaceROICrop(io.ComfyNode):
                     f_map, n_frames, img_h, img_w, threshold=float(probe_threshold), holds=holds,
                 )
                 used_det = "h3_face_probe"
+                raw_boxes, confs, yunet_hits = _refine_boxes_with_yunet(frames_list, raw_boxes, confs)
+                if yunet_hits > 0:
+                    used_det = f"h3_face_probe+yunet({yunet_hits}/{n_frames}f)"
 
         valid_ratio = sum(1 for b in raw_boxes if b is not None) / max(1, n_frames)
         if valid_ratio < 0.15 and detector in ("auto (probe_then_yolo)", "yolo_bbox"):

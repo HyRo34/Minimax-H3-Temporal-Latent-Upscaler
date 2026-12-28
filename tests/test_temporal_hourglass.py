@@ -666,7 +666,8 @@ class TestTemporalHourglass(unittest.TestCase):
                 fresca_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3FreqAnchor"]
                 self.assertEqual(len(fresca_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3FreqAnchor node")
                 self.assertEqual(fresca_nodes[0]["widgets_values"][0], "freq_split")
-                self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 7)
+                self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 9)
+                self.assertEqual(nodes[49]["widgets_values"][0], "turbo_1step_hd_hero")
             for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
                 self.assertIn(s_id, nodes)
                 self.assertIn(d_id, nodes)
@@ -1090,6 +1091,51 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertEqual(tuple(stitched.shape), tuple(frames.shape))
         # Far background corner remains bit-exact untouched
         self.assertTrue(torch.allclose(stitched[:, :20, :20, :], frames[:, :20, :20, :], atol=1e-6))
+
+    def test_pass3_temporal_fresca_spatial_sigma_and_yunet_roi(self):
+        import numpy as np
+        adv_mod = importlib.import_module("h3_latent_4x_tools.advanced_nodes")
+        fr_mod = importlib.import_module("h3_latent_4x_tools.face_roi_nodes")
+        torch.manual_seed(123)
+        B, C, T, H, W = 1, 24, 12, 16, 24
+        # Static left half, strongly moving right half
+        base_frame = torch.randn(B, C, 1, H, W)
+        ref_v = base_frame.repeat(1, 1, T, 1, 1)
+        for t_i in range(T):
+            ref_v[:, :, t_i, :, W // 2:] = torch.randn(B, C, H, W // 2) * 2.5
+        face_logits = torch.full((T, 8, 12), -4.0)
+        face_logits[:, 2:5, 2:5] = 4.0  # face inside static left half
+
+        # 1) Idea #2: 3D motion-gated bilateral temporal FreSca cuts static temporal jitter without blurring motion or faces
+        jitter = torch.randn(B, C, T, H, W) * 0.25
+        x0_noisy = ref_v + jitter
+        x0_stab = adv_mod._apply_freq_split_anchor(
+            x0_noisy, ref_v, low_scale=1.0, high_scale=1.0, preserve_norm=False, temporal_stab=0.35, face_map=face_logits,
+        )
+        jit_before = float((x0_noisy[:, :, 1:, 10:15, 0:6] - x0_noisy[:, :, :-1, 10:15, 0:6]).pow(2).mean())
+        jit_after = float((x0_stab[:, :, 1:, 10:15, 0:6] - x0_stab[:, :, :-1, 10:15, 0:6]).pow(2).mean())
+        self.assertLess(jit_after, jit_before * 0.72, "Static background jitter should drop significantly.")
+        # Moving right half & face remain bit-close untouched
+        self.assertTrue(torch.allclose(x0_stab[:, :, :, :, W // 2:], x0_noisy[:, :, :, :, W // 2:], atol=1e-5))
+        self.assertTrue(torch.allclose(x0_stab[:, :, :, 5:7, 5:7], x0_noisy[:, :, :, 5:7, 5:7], atol=1e-3))
+
+        # 2) Idea #4: 3-level 2x2-patch-aligned spatial sigma mask preserves carry==0 and <= 4 unique AdaLN levels
+        carry = torch.ones((1, 1, T, H, W))
+        carry[:, :, :2] = 0.0
+        m_sp = adv_mod._build_spatial_sigma_mask(ref_v, bg_sigma_scale=0.84, face_map=face_logits, existing_mask=carry)
+        self.assertEqual(float(m_sp[:, :, :2].abs().max().item()), 0.0, "Carried frames must stay 0.0 bit-for-bit.")
+        self.assertLessEqual(int(m_sp.unique().numel()), 4, "At most 3 active levels + 0 carry.")
+        # Face & moving tokens get 1.0, far static corner gets 0.84
+        self.assertAlmostEqual(float(m_sp[0, 0, 5, 5, 5].item()), 1.0, places=4)
+        self.assertAlmostEqual(float(m_sp[0, 0, 5, 5, W - 2].item()), 1.0, places=4)
+        self.assertAlmostEqual(float(m_sp[0, 0, 5, H - 1, 0].item()), 0.84, places=4)
+
+        # 3) Idea #3: Two-stage YuNet refinement gracefully falls back when no model path exists
+        dummy_frames = [np.zeros((128, 128, 3), dtype=np.uint8) for _ in range(4)]
+        coarse = [(64.0, 64.0, 40.0, 40.0)] * 4
+        ref_b, ref_c, hits = fr_mod._refine_boxes_with_yunet(dummy_frames, coarse, [0.8] * 4, yunet_path="/nonexistent.onnx")
+        self.assertEqual(hits, 0)
+        self.assertEqual(ref_b, coarse)
 
 
 if __name__ == "__main__":

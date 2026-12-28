@@ -821,6 +821,7 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_2step_polish",
                         "distilled_1step_polish",
                         "turbo_1step_hd",
+                        "turbo_1step_hd_hero",
                         "turbo_1step_hd_strong",
                         "turbo_2step_hd",
                         "turbo_2step_hd_stable",
@@ -874,6 +875,7 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
 
     _STATIC_SCHEDULES = {
         "turbo_1step_hd": [0.58, 0.0],
+        "turbo_1step_hd_hero": [0.64, 0.0],
         "turbo_1step_hd_strong": [0.72, 0.0],
         "turbo_2step_hd": [0.80, 0.632, 0.0],
         "turbo_2step_hd_stable": [0.58, 0.30, 0.0],
