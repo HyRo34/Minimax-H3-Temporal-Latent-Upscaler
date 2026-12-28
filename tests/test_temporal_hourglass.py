@@ -833,6 +833,26 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertIn("2d_conv", helpers_src)
         self.assertIn("high_scale", helpers_src)
 
+    def test_estimate_h3_tokens_counts_minimax_keyframes(self):
+        bypass_mod = importlib.import_module("h3_latent_4x_tools.bypass_lora")
+        # 37t x 48 x 84 (1344x768) -> 24*42 = 1008 tok/t -> 37,296 video tokens
+        lat = torch.zeros(1, 32, 37, 48, 84)
+        full_kf = {"latent": torch.zeros(1, 32, 37, 48, 84)}
+        short_kf = {"latent": torch.zeros(1, 32, 1, 48, 84)}
+        payload_obj = SimpleNamespace(cond={"keyframes": [full_kf]})
+        # Full-video guide nested in model_conds["minimax_payload"] (deduped against direct list)
+        conds_full = {"positive": [{"minimax_keyframes": [full_kf], "model_conds": {"minimax_payload": payload_obj}}]}
+        t, h, w, vid_tok, static_tok, synced_per_t = bypass_mod._estimate_h3_tokens(lat, None, conds_full)
+        self.assertEqual((t, h, w), (37, 48, 84))
+        self.assertEqual(vid_tok, 37 * 1008)
+        self.assertEqual(static_tok, 0)
+        self.assertEqual(synced_per_t, 1008)
+        # Single-frame keyframe counts as static tokens
+        conds_short = {"positive": [{"model_conds": {"minimax_payload": SimpleNamespace(cond={"keyframes": [short_kf]})}}]}
+        _, _, _, _, static_tok2, synced_per_t2 = bypass_mod._estimate_h3_tokens(lat, None, conds_short)
+        self.assertEqual(static_tok2, 1008)
+        self.assertEqual(synced_per_t2, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

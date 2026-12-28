@@ -66,10 +66,13 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
         if not isinstance(cond_list, (list, tuple)):
             continue
         for item in cond_list:
-            refs = item.get("minimax_refs") if isinstance(item, dict) else None
-            if not refs:
+            if not isinstance(item, dict):
                 continue
-            for r in refs:
+            model_conds = item.get("model_conds") if isinstance(item.get("model_conds"), dict) else {}
+            payload_obj = model_conds.get("minimax_payload")
+            payload = getattr(payload_obj, "cond", None) if payload_obj is not None else None
+            refs = item.get("minimax_refs") or (payload.get("refs") if isinstance(payload, dict) else None)
+            for r in (refs or ()):
                 rid = id(r)
                 if rid in seen_ids:
                     continue
@@ -89,6 +92,22 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
                 elif r.get("kind") == "image" and r.get("latent_h"):
                     full_n = ((int(r["latent_h"]) + 1) // 2) * ((int(r["latent_w"]) + 1) // 2)
                     static_ref_tokens += km_count if km_count is not None else full_n
+            kfs = item.get("minimax_keyframes") or (payload.get("keyframes") if isinstance(payload, dict) else None)
+            for kf in (kfs or ()):
+                if not isinstance(kf, dict):
+                    continue
+                kid = id(kf)
+                if kid in seen_ids:
+                    continue
+                seen_ids.add(kid)
+                klat = kf.get("latent")
+                if torch.is_tensor(klat) and klat.ndim == 5:
+                    kt, kh, kw = int(klat.shape[2]), int(klat.shape[3]), int(klat.shape[4])
+                    k_per_t = max(1, ((kh + 1) // 2) * ((kw + 1) // 2))
+                    if kt >= max(5, t // 2):
+                        synced_ref_tok_per_t += k_per_t
+                    else:
+                        static_ref_tokens += kt * k_per_t
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
