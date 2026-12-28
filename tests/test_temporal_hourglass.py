@@ -1,0 +1,755 @@
+"""Comprehensive clean-room unit & integration tests for MiniMax H3 Temporal Hourglass and Block-28 probes."""
+from __future__ import annotations
+
+import importlib
+import contextlib
+import json
+import math
+from pathlib import Path
+import sys
+import tempfile
+from types import ModuleType, SimpleNamespace
+import unittest
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+COMFY_ROOT = REPO_ROOT.parents[1]
+for p in (str(COMFY_ROOT), str(REPO_ROOT.parent)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+def _install_standalone_comfy_stubs():
+    """Install minimal stubs ONLY when ComfyUI runtime deps (e.g., comfy_aimdo) are unavailable."""
+    class _StubNestedTensor:
+        is_nested = True
+        def __init__(self, tensors):
+            self.tensors = tuple(tensors)
+        def unbind(self):
+            return self.tensors
+
+    class _StubNode:
+        pass
+
+    class _StubInput:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class _StubType:
+        Input = staticmethod(lambda *a, **kw: _StubInput(*a, **kw))
+        Output = staticmethod(lambda *a, **kw: _StubInput(*a, **kw))
+
+    class _StubIO:
+        ComfyNode = _StubNode
+        Schema = staticmethod(lambda **kw: SimpleNamespace(**kw))
+        NodeOutput = staticmethod(lambda *args: SimpleNamespace(result=args))
+        Model = _StubType
+        Latent = _StubType
+        Conditioning = _StubType
+        Combo = _StubType
+        Int = _StubType
+        Float = _StubType
+        Boolean = _StubType
+        String = _StubType
+        Vae = _StubType
+        Image = _StubType
+        Audio = _StubType
+        Sigmas = _StubType
+        Sampler = _StubType
+
+    fp_mod = ModuleType("folder_paths")
+    fp_mod.models_dir = str(COMFY_ROOT / "models")
+    fp_mod.folder_names_and_paths = {}
+    fp_mod.add_model_folder_path = lambda k, v: fp_mod.folder_names_and_paths.setdefault(k, ([], set()))[0].append(v)
+    fp_mod.get_filename_list = lambda k: []
+    fp_mod.get_full_path = lambda k, name: None
+    fp_mod.get_temp_directory = lambda: tempfile.gettempdir()
+    sys.modules["folder_paths"] = fp_mod
+
+    comfy_mod = ModuleType("comfy")
+    mm_mod = ModuleType("comfy.model_management")
+    mm_mod.get_torch_device = lambda: torch.device("cpu")
+    mm_mod.intermediate_device = lambda: torch.device("cpu")
+    mm_mod.soft_empty_cache = lambda: None
+    mm_mod.unload_all_models = lambda: None
+    mm_mod.extra_reserved_memory = lambda: 0
+    mm_mod.current_loaded_models = []
+    comfy_mod.model_management = mm_mod
+
+    nt_mod = ModuleType("comfy.nested_tensor")
+    nt_mod.NestedTensor = _StubNestedTensor
+    comfy_mod.nested_tensor = nt_mod
+
+    pe_mod = ModuleType("comfy.patcher_extension")
+    pe_mod.WrappersMP = SimpleNamespace(DIFFUSION_MODEL="DIFFUSION_MODEL", OUTER_SAMPLE="OUTER_SAMPLE", PREPARE_SAMPLING="PREPARE_SAMPLING")
+    pe_mod.CallbacksMP = SimpleNamespace(ON_CLEANUP="ON_CLEANUP")
+    comfy_mod.patcher_extension = pe_mod
+
+    mp_mod = ModuleType("comfy.model_prefetch")
+    mp_mod.malloc_graph_end = lambda: None
+    mp_mod.pause_malloc_graph = lambda: contextlib.nullcontext()
+    comfy_mod.model_prefetch = mp_mod
+
+    utils_mod = ModuleType("comfy.utils")
+    utils_mod.load_torch_file = lambda p, safe_load=True: {}
+    comfy_mod.utils = utils_mod
+
+    lora_mod = ModuleType("comfy.lora")
+    lora_conv_mod = ModuleType("comfy.lora_convert")
+    wa_mod = ModuleType("comfy.weight_adapter")
+    ldm_mod = ModuleType("comfy.ldm")
+    minimax_pkg = ModuleType("comfy.ldm.minimax")
+    minimax_model = ModuleType("comfy.ldm.minimax.model")
+    minimax_model.rope_rotation_table = lambda angles, dtype: torch.cos(angles[:, :48]).to(dtype)
+    minimax_pkg.model = minimax_model
+    ldm_mod.minimax = minimax_pkg
+    comfy_mod.ldm = ldm_mod
+
+    api_pkg = ModuleType("comfy_api")
+    api_latest = ModuleType("comfy_api.latest")
+    api_latest.io = _StubIO
+    api_latest.ComfyExtension = object
+    api_pkg.latest = api_latest
+
+    for name, mod in [
+        ("comfy", comfy_mod),
+        ("comfy.model_management", mm_mod),
+        ("comfy.nested_tensor", nt_mod),
+        ("comfy.patcher_extension", pe_mod),
+        ("comfy.model_prefetch", mp_mod),
+        ("comfy.utils", utils_mod),
+        ("comfy.lora", lora_mod),
+        ("comfy.lora_convert", lora_conv_mod),
+        ("comfy.weight_adapter", wa_mod),
+        ("comfy.ldm", ldm_mod),
+        ("comfy.ldm.minimax", minimax_pkg),
+        ("comfy.ldm.minimax.model", minimax_model),
+        ("comfy_api", api_pkg),
+        ("comfy_api.latest", api_latest),
+    ]:
+        sys.modules[name] = mod
+
+
+try:
+    import comfy_api.latest  # noqa: F401
+except Exception:
+    _install_standalone_comfy_stubs()
+
+# Import target modules directly (works both inside full ComfyUI and standalone PyTorch CI).
+pkg_init = ModuleType("h3_latent_4x_tools")
+pkg_init.__path__ = [str(REPO_ROOT)]
+sys.modules.setdefault("h3_latent_4x_tools", pkg_init)
+
+hourglass_groups = importlib.import_module("h3_latent_4x_tools.hourglass_groups")
+hourglass_nodes = importlib.import_module("h3_latent_4x_tools.hourglass_nodes")
+motion_mod = importlib.import_module("h3_latent_4x_tools.motion")
+probes_mod = importlib.import_module("h3_latent_4x_tools.probes")
+timeline_mod = importlib.import_module("h3_latent_4x_tools.timeline")
+latent_cache_mod = importlib.import_module("h3_latent_4x_tools.latent_cache_nodes")
+fit_probes = importlib.import_module("h3_latent_4x_tools.tools.fit_h3_block28_probes")
+
+from comfy.nested_tensor import NestedTensor
+
+
+def _assert_exact_partition(tc: unittest.TestCase, plan):
+    seen = torch.zeros(plan.native_count, dtype=torch.long)
+    for b in plan.buckets:
+        seen.index_add_(0, b.reshape(-1), torch.ones(b.numel(), dtype=torch.long))
+    tc.assertTrue(bool((seen == 1).all()), "Every native video token must appear in exactly one group.")
+
+
+class _TinyMockH3Block(nn.Module):
+    def __init__(self, hidden: int, heads: int = 4):
+        super().__init__()
+        self.hidden = hidden
+        self.heads = heads
+        self.head_dim = hidden // heads
+        self.qkv = nn.Linear(hidden, hidden * 3, bias=False)
+        self.proj = nn.Linear(hidden, hidden, bias=False)
+        nn.init.normal_(self.qkv.weight, std=0.02)
+        nn.init.normal_(self.proj.weight, std=0.02)
+
+    def forward(self, img, t_emb, mod_segments, rope_freqs, transformer_options=None, attention=None):
+        opts = transformer_options or {}
+        override = opts.get("optimized_attention_override")
+        qkv = self.qkv(img).view(1, img.shape[0], 3, self.heads, self.head_dim)
+        q = qkv[:, :, 0].transpose(1, 2)
+        k = qkv[:, :, 1].transpose(1, 2)
+        v = qkv[:, :, 2].transpose(1, 2)
+        if override is not None:
+            out = override(
+                lambda qq, kk, vv, h, **kw: F.scaled_dot_product_attention(qq, kk, vv).transpose(1, 2).reshape(1, -1, self.hidden),
+                q, k, v, self.heads, skip_reshape=True, skip_output_reshape=False,
+            )
+        else:
+            out = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(1, -1, self.hidden)
+        return img + 0.05 * self.proj(out[0])
+
+
+class _TinyMockH3Model(nn.Module):
+    def __init__(self, num_blocks: int = 12, hidden: int = 64):
+        super().__init__()
+        self.hidden_size = hidden
+        self.blocks = nn.ModuleList([_TinyMockH3Block(hidden=hidden, heads=4) for _ in range(num_blocks)])
+
+    def rope_freqs(self, pos: torch.Tensor, device: torch.device) -> torch.Tensor:
+        # Minimal compatible [S, 96] angle table for rope_rotation_table
+        p = pos.to(device=device, dtype=torch.float32)
+        base = torch.linspace(0.01, 0.16, 16, device=device)
+        per = p.unsqueeze(-1) * base.view(1, 1, -1)
+        half = torch.cat(per.unbind(dim=1), dim=-1)
+        return torch.cat((half, half), dim=-1)
+
+    def run_blocks(self, h, layout, mod_segments, transformer_options):
+        rope = torch.ones((h.shape[0], 48), dtype=h.dtype, device=h.device)
+        dit_replace = transformer_options.get("patches_replace", {}).get("dit", {})
+        for i, blk in enumerate(self.blocks):
+            transformer_options["block_index"] = i
+            if ("double_block", i) in dit_replace:
+                def _orig(a, _blk=blk):
+                    return {"img": _blk(a["img"], a["t_emb"], a["mod_segments"], a["rope_freqs"], a["transformer_options"])}
+                h = dit_replace[("double_block", i)](
+                    {
+                        "img": h,
+                        "t_emb": None,
+                        "mod_segments": mod_segments,
+                        "rope_freqs": rope,
+                        "layout": layout,
+                        "transformer_options": transformer_options,
+                    },
+                    {"original_block": _orig},
+                )["img"]
+            else:
+                h = blk(h, None, mod_segments, rope, transformer_options)
+        return h
+
+
+class _TinyMockPatcher:
+    def __init__(self, dm):
+        self.dm = dm
+        self.model_options = {"transformer_options": {}}
+        self.wrappers = {}
+
+    def get_model_object(self, name):
+        return self.dm if name == "diffusion_model" else None
+
+    def clone(self):
+        c = _TinyMockPatcher(self.dm)
+        to = self.model_options.get("transformer_options", {})
+        pr = to.get("patches_replace", {})
+        c.model_options = {
+            "transformer_options": {
+                **to,
+                "patches_replace": {k: dict(v) for k, v in pr.items()},
+            }
+        }
+        c.wrappers = {k: dict(v) for k, v in self.wrappers.items()}
+        return c
+
+    def set_model_patch_replace(self, fn, name, block_name, idx):
+        dit = self.model_options.setdefault("transformer_options", {}).setdefault("patches_replace", {}).setdefault(name, {})
+        dit[(block_name, idx)] = fn
+
+    def remove_wrappers_with_key(self, kind, key):
+        self.wrappers.get(kind, {}).pop(key, None)
+
+    def add_wrapper_with_key(self, kind, key, fn):
+        self.wrappers.setdefault(kind, {})[key] = fn
+
+
+class TestTemporalHourglass(unittest.TestCase):
+    def setUp(self):
+        probes_mod.clear_caches()
+        torch.manual_seed(42)
+
+    def test_phase_pure_temporal_grouping_and_residual_identity(self):
+        # Non-mod-64 resolution: 832x480 -> lat_h=30, lat_w=52 -> rows=15, cols=26 (odd rows!)
+        t_steps, rows, cols = 22, 15, 26
+        dils = [4] * 20 + [1, 1]
+        pans = [False] * t_steps
+        glob_t = list(range(t_steps))
+        diff = torch.zeros((t_steps, rows, cols))
+        diff[:, 5:8, 10:14] = 5.0  # localized moving foreground
+
+        plan = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=t_steps,
+            rows=rows,
+            cols=cols,
+            mode="temporal_phase_pure",
+            token_dilations=dils,
+            token_pan=pans,
+            global_t_indices=glob_t,
+            device=torch.device("cpu"),
+            diff_map=diff,
+            motion_keep_percent=20.0,
+            disocclusion_pad=1,
+            compress_frozen_context=False,
+        )
+        _assert_exact_partition(self, plan)
+        self.assertLess(plan.merged_count, plan.native_count)
+        self.assertFalse(plan.spatial_merged)
+
+        # Verify strict phase purity: t % 5 == 0 NEVER merges with t % 5 != 0
+        rc = rows * cols
+        for b in plan.buckets:
+            if b.shape[1] > 1:
+                ts = b // rc
+                phases = ts % 5
+                self.assertFalse(bool((phases == 0).any()), "Mode A must never mix k0 (t%5==0) with k1..k4.")
+
+        # Verify exact zero-delta residual identity
+        fine = torch.randn(plan.native_count, 32)
+        merged_in = plan.merge_tokens(fine)
+        restored = plan.split_residual(fine, merged_in, merged_in)
+        self.assertTrue(torch.allclose(fine, restored, atol=0.0, rtol=0.0))
+
+    def test_cross_block_phase_matched_and_pan_guard(self):
+        t_steps, rows, cols = 22, 6, 8
+        dils = [4] * 20 + [1, 1]
+        glob_t = list(range(t_steps))
+        plan = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=t_steps,
+            rows=rows,
+            cols=cols,
+            mode="temporal_cross_block",
+            token_dilations=dils,
+            token_pan=[False] * t_steps,
+            global_t_indices=glob_t,
+            device=torch.device("cpu"),
+            compress_frozen_context=False,
+        )
+        _assert_exact_partition(self, plan)
+        rc = rows * cols
+        for b in plan.buckets:
+            if b.shape[1] > 1:
+                phases = (b // rc) % 5
+                self.assertTrue(bool((phases == phases[:, :1]).all()), "Mode B must only merge matching phase offsets.")
+
+        # Pan guard disables temporal merging completely when all frames are panning
+        plan_pan = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=t_steps,
+            rows=rows,
+            cols=cols,
+            mode="temporal_cross_block",
+            token_dilations=dils,
+            token_pan=[True] * t_steps,
+            global_t_indices=glob_t,
+            device=torch.device("cpu"),
+            compress_frozen_context=False,
+        )
+        self.assertEqual(plan_pan.merged_count, plan_pan.native_count)
+
+    def test_frozen_context_compression_and_seam_protection(self):
+        # 17 tokens: [0..9] frozen (mask=0 -> row 3), [10..16] active (mask=1 -> row 0)
+        t_steps, rows, cols = 17, 6, 8
+        rc = rows * cols
+        mask_rows = torch.zeros((t_steps, rows, cols), dtype=torch.long)
+        mask_rows[:10] = 3  # frozen
+        # Make frame 10 partially masked to verify mixed-mask homogeneity guard
+        mask_rows[10, :3, :] = 3
+        plan = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=t_steps,
+            rows=rows,
+            cols=cols,
+            mode="temporal_phase_pure",
+            token_dilations=[1] * 10 + [2] * 7,
+            token_pan=[False] * t_steps,
+            global_t_indices=list(range(t_steps)),
+            device=torch.device("cpu"),
+            mask_rows=mask_rows.reshape(-1),
+            compress_frozen_context=True,
+            seam_protect_frames=2,
+        )
+        _assert_exact_partition(self, plan)
+        self.assertGreater(plan.frozen_compressed, 0)
+        flat_mr = mask_rows.reshape(-1)
+        for b in plan.buckets:
+            if b.shape[1] > 1:
+                # Mask homogeneity invariant
+                mr = flat_mr[b]
+                self.assertTrue(bool((mr == mr[:, :1]).all()), "Merged groups must be mask-homogeneous.")
+                # Seam frames 8 and 9 (adjacent to active frame 10) must never be merged
+                ts = b // rc
+                self.assertFalse(bool(((ts == 8) | (ts == 9)).any()), "Seam-adjacent frozen frames must stay native.")
+
+    def test_anisotropic_3d_mod64_and_non_mod64_fallback(self):
+        # Mod-64 (rows=8, cols=8) enables spatial + temporal merging
+        plan_mod64 = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=12,
+            rows=8,
+            cols=8,
+            mode="anisotropic_3d",
+            token_dilations=[4] * 10 + [1, 1],
+            token_pan=[False] * 12,
+            global_t_indices=list(range(12)),
+            device=torch.device("cpu"),
+            fine_hidden=torch.randn(12 * 64, 16),
+            compress_frozen_context=False,
+        )
+        _assert_exact_partition(self, plan_mod64)
+        self.assertTrue(plan_mod64.spatial_merged)
+        self.assertLess(plan_mod64.merged_count, plan_mod64.native_count // 2)
+
+        # Non-mod-64 (rows=7, cols=9) gracefully skips spatial merge without crashing
+        plan_odd = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=12,
+            rows=7,
+            cols=9,
+            mode="anisotropic_3d",
+            token_dilations=[4] * 10 + [1, 1],
+            token_pan=[False] * 12,
+            global_t_indices=list(range(12)),
+            device=torch.device("cpu"),
+            fine_hidden=torch.randn(12 * 63, 16),
+            compress_frozen_context=False,
+        )
+        _assert_exact_partition(self, plan_odd)
+        self.assertFalse(plan_odd.spatial_merged)
+        self.assertLess(plan_odd.merged_count, plan_odd.native_count)
+
+    def test_padded_sdpa_numerical_equivalence(self):
+        q = torch.randn(1, 4, 24, 128, dtype=torch.float32)
+        k = torch.randn(1, 4, 18, 128, dtype=torch.float32)
+        v = torch.randn(1, 4, 18, 128, dtype=torch.float32)
+        log_size = torch.tensor([0.0] * 6 + [math.log(4.0)] * 12, dtype=torch.float32)
+
+        out_fast = hourglass_groups.proportional_sdpa(q, k, v, log_size)
+        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(128.0) + log_size.view(1, 1, 1, -1)
+        out_ref = torch.matmul(torch.softmax(scores, dim=-1), v)
+        max_err = float((out_fast - out_ref).abs().max().item())
+        self.assertLess(max_err, 1e-5, f"8-dim padded SDPA diverged from exact reference (max_err={max_err})")
+
+    def test_spatial_motion_mask_and_pan_guard(self):
+        # 12 base tokens (2 blocks of 5 + 2) on 16x24 latent (8x12 patch cells)
+        base_vid = torch.zeros(1, 24, 12, 16, 24)
+        holds = [1] * 17 + [2] * 22  # 39 world frames -> dilated 61 frames -> snaps cleanly
+        out, _, used, _ = timeline_mod.insert_temporal_latent({"samples": base_vid}, json.dumps({"world_len": 39, "holds": holds}))
+        used_holds = json.loads(used)["holds"]
+        diff_map = torch.zeros(12, 8, 12)
+        diff_map[:, 4:6, 6:8] = 3.0  # localized moving foreground away from corner (0, 0)
+
+        # Hard lock locks static background to 0.0 when global_means is low
+        motion_mod._apply_block_mask(
+            base_vid, out, used_holds, spatial_scale=1.0,
+            spatial_motion_mask="hard_lock", diff_map=diff_map, global_means=[0.05, 0.05, 0.05], disocclusion_pad=1,
+        )
+        vmask, _ = out["noise_mask"].unbind()
+        self.assertAlmostEqual(float(vmask[:, :, 7, 0, 0].item()), 0.0, places=5)
+        self.assertAlmostEqual(float(vmask[:, :, 7, 9, 13].item()), 1.0, places=5)
+
+        # Pan guard overrides spatial lock to uniform 1.0 when global_means >= 0.90
+        motion_mod._apply_block_mask(
+            base_vid, out, used_holds, spatial_scale=1.0,
+            spatial_motion_mask="hard_lock", diff_map=diff_map, global_means=[0.95, 0.95, 0.95], disocclusion_pad=1,
+        )
+        vmask_pan, _ = out["noise_mask"].unbind()
+        self.assertTrue(bool((vmask_pan[:, :, 7] == 1.0).all()), "Camera pan must force uniform 1.0 repaint mask.")
+
+    def test_mock_h3_engine_ramp_context_windows_and_repeat_statelessness(self):
+        dm = _TinyMockH3Model(num_blocks=12, hidden=64)
+        patcher = _TinyMockPatcher(dm)
+
+        # Attach a fake RAMP wrapper on all blocks and confirm it sees updated merged seq_len!
+        ramp_seen_lens = []
+        for i in range(12):
+            def _make_ramp():
+                def _rw(a, e):
+                    ramp_seen_lens.append((a["transformer_options"]["block_index"], int(a["img"].shape[0]), int(a["layout"].seq_len)))
+                    return e["original_block"](a)
+                _rw._h3_ramp_wrapper = True
+                return _rw
+            patcher.set_model_patch_replace(_make_ramp(), "dit", "double_block", i)
+
+        patched = hourglass_nodes.MiniMaxH3TemporalHourglass.execute(
+            patcher,
+            mode="temporal_phase_pure",
+            pass_scope="auto_pass2_and_3",
+            first_blocks=2,
+            last_blocks=4,
+            motion_keep_percent=20.0,
+            disocclusion_pad=1,
+            compress_frozen_context=True,
+            temporal_light_blocks=2,
+        ).result[0]
+
+        # Register temporal metadata for a 22-token dilated clip (4x on first 20 tokens)
+        diff = torch.zeros(22, 4, 4)
+        diff[:, 0, 0] = 5.0
+        probes_mod.store_temporal_metadata(
+            "latest",
+            block_dilations=[4, 1],
+            holds=[4] * 17 + [1] * 5,
+            diff_map=diff,
+            global_means=[0.1, 0.1],
+            pan_flags=[False, False],
+            t_base=7,
+            t_dil=22,
+            rows=4,
+            cols=4,
+        )
+
+        wrapper = patched.wrappers[hourglass_nodes.comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL][hourglass_nodes.HOURGLASS_WRAPPER_KEY]
+
+        def _run_window(win_indices, seed_val):
+            torch.manual_seed(seed_val)
+            t_w = len(win_indices)
+            va = 8
+            n_vid = t_w * 16
+            layout = SimpleNamespace(
+                signature=(8, t_w, 8, 8, 0),
+                segments=[(0, va, "text"), (va, va + n_vid, "video")],
+                seq_len=va + n_vid,
+                position_ids=torch.arange(va + n_vid, dtype=torch.float64).unsqueeze(1).repeat(1, 3),
+            )
+            h0 = torch.randn(va + n_vid, 64)
+            opts = {
+                **patched.model_options["transformer_options"],
+                "sample_sigmas": torch.tensor([0.75, 0.0]),
+                "context_window": SimpleNamespace(index_list=list(win_indices)),
+            }
+            x_vid = torch.zeros(1, 24, t_w, 8, 8)
+
+            def _exec(x, ts, ctx, tr_opts, **kw):
+                return dm.run_blocks(h0.clone(), layout, [(0, va, 0), (va, va + n_vid, 1)], tr_opts)
+
+            return wrapper(_exec, [x_vid], torch.tensor([750.0]), None, opts)
+
+        # Window 1 & Window 2
+        out_w1_run1 = _run_window(list(range(0, 12)), 101)
+        out_w2_run1 = _run_window(list(range(10, 22)), 202)
+        # Repeat run must be bit-identical (stateless lifecycle, no Issue #1 bleed)
+        out_w1_run2 = _run_window(list(range(0, 12)), 101)
+        self.assertTrue(torch.allclose(out_w1_run1, out_w1_run2, atol=0.0, rtol=0.0))
+        self.assertEqual(tuple(out_w2_run1.shape), (8 + 12 * 16, 64))
+
+        # Confirm RAMP saw matched `img.shape[0] == layout.seq_len` on every merged middle block
+        self.assertTrue(len(ramp_seen_lens) > 0)
+        merged_seen = [seq_n for blk_i, seq_n, lay_n in ramp_seen_lens if 2 <= blk_i <= 7 and seq_n < 8 + 12 * 16]
+        self.assertTrue(len(merged_seen) > 0, "Expected middle blocks to run with shrunk sequence.")
+        for blk_i, seq_n, lay_n in ramp_seen_lens:
+            self.assertEqual(seq_n, lay_n, f"RAMP layout.seq_len mismatch at block {blk_i}")
+
+    def test_probe_trainer_self_supervised_smear_and_motion_promotion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Synthetic 5376-D features with strong separable direction
+            true_dir = F.normalize(torch.randn(5376), dim=0)
+            t_s, rows, cols = 4, 4, 4
+            hidden = torch.randn(t_s, rows, cols, 5376) * 0.3
+            pass1 = torch.zeros(1, 3, t_s, 16, 16)
+            v3_rep = torch.zeros(1, 3, t_s, 16, 16)
+            # Mark cells [:, 0:2, 0:2] as smeared
+            v3_rep[:, :, :, 0:8, 0:8] = 2.0
+            hidden[:, 0:2, 0:2, :] += 20.0 * true_dir
+            torch.save({"hidden": hidden, "pass1": pass1, "v3_repaired": v3_rep}, tmp_dir / "sample0.pt")
+
+            out_probe = tmp_dir / "smear_probe.safetensors"
+            rc = fit_probes.main([
+                "--kind", "smear",
+                "--dataset_dir", str(tmp_dir),
+                "--output", str(out_probe),
+                "--steps", "80",
+            ])
+            self.assertEqual(rc, 0)
+            loaded = probes_mod.load_probe_direction(str(out_probe), expected_dim=5376)
+            self.assertIsNotNone(loaded)
+            vec, blk = loaded
+            self.assertEqual(blk, 28)
+            self.assertGreater(float(torch.dot(vec, true_dir).abs().item()), 0.70)
+
+            # Verify cut-invariant SmearProbe promotes a post-cut smeared block in motion.py!
+            # Construct a 12-token (2-block) clip with a hard cut inside block 1 and static pixels elsewhere.
+            vid = torch.zeros(1, 24, 12, 8, 8)
+            vid[:, :, 7:] = 2.0  # hard cut at token 6 -> 7 (skipped by is_cut!)
+            dils_no_probe, _, _, _ = motion_mod._auto_adaptive_block_dilations(vid)
+            self.assertEqual(dils_no_probe[1], 1, "Baseline should skip pure hard-cut block.")
+
+            smear_map = torch.full((12, 4, 4), -5.0)
+            smear_map[7, 1:3, 1:3] = 5.0  # strong post-cut smear right after cut!
+            dils_with_probe, _, _, _ = motion_mod._auto_adaptive_block_dilations(vid, smear_map=smear_map)
+            self.assertGreaterEqual(dils_with_probe[1], 2, "SmearProbe must promote post-cut smeared block.")
+
+    def test_pass1_probe_capture_and_face_promotion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe_path = Path(tmp) / "tiny_face_probe.safetensors"
+            f_dir = F.normalize(torch.randn(64), dim=0)
+            fit_probes.save_probe_safetensors(probe_path, f_dir, probe_kind="face", block_index=6)
+
+            dm = _TinyMockH3Model(num_blocks=12, hidden=64)
+            patcher = _TinyMockPatcher(dm)
+            patched = hourglass_nodes.MiniMaxH3TemporalHourglass.execute(
+                patcher,
+                mode="temporal_phase_pure",
+                pass_scope="auto_pass2_and_3",
+                first_blocks=2,
+                last_blocks=4,
+                face_probe=str(probe_path),
+            ).result[0]
+            wrapper = patched.wrappers[hourglass_nodes.comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL][hourglass_nodes.HOURGLASS_WRAPPER_KEY]
+
+            t_w, va, n_vid = 7, 4, 7 * 16
+            layout = SimpleNamespace(
+                signature=(4, t_w, 8, 8, 0),
+                segments=[(0, va, "text"), (va, va + n_vid, "video")],
+                seq_len=va + n_vid,
+                position_ids=torch.arange(va + n_vid, dtype=torch.float64).unsqueeze(1).repeat(1, 3),
+            )
+            h0 = torch.randn(va + n_vid, 64) * 0.2
+            h0[va + 5] += 4.0 * f_dir
+            opts = {
+                **patched.model_options["transformer_options"],
+                "sample_sigmas": torch.tensor([1.0, 0.65, 0.35, 0.0]),
+            }
+            x_vid = torch.zeros(1, 24, t_w, 8, 8)
+
+            def _exec(x, ts, ctx, tr_opts, **kw):
+                _ = dm.run_blocks(h0.clone(), layout, [(0, va, 0), (va, va + n_vid, 1)], tr_opts)
+                return [torch.zeros_like(x_vid)]
+
+            wrapper(_exec, [x_vid], torch.tensor([350.0]), None, opts)
+            captured = probes_mod.get_pass1_probes(video=x_vid)
+            self.assertIsNotNone(captured)
+            self.assertIn("face_map", captured)
+            self.assertEqual(tuple(captured["face_map"].shape), (t_w, 4, 4))
+
+    def test_latent_cache_probe_sidecar_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dir = latent_cache_mod._cache_dir
+            latent_cache_mod._cache_dir = lambda: Path(tmp)
+            try:
+                vid = torch.randn(1, 24, 7, 8, 8)
+                aud = torch.randn(1, 32, 2, 16)
+                fp = probes_mod.latent_fingerprint(vid)
+                fmap = torch.randn(7, 4, 4)
+                smap = torch.randn(7, 4, 4)
+                probes_mod.store_pass1_probes(fp, face_map=fmap, smear_map=smap)
+
+                latent_cache_mod.MiniMaxH3LatentCacheSave.execute(
+                    {"samples": NestedTensor((vid, aud))}, cache_key="unit_test_clip", enabled=True
+                )
+                probes_mod.clear_caches()
+                loaded = latent_cache_mod.MiniMaxH3LatentCacheLoad.execute(cache_key="unit_test_clip").result[0]
+                lv, la = loaded["samples"].unbind()
+                self.assertEqual(tuple(lv.shape), tuple(vid.shape))
+                self.assertEqual(tuple(la.shape), tuple(aud.shape))
+                reloaded_probes = probes_mod.get_pass1_probes(video=lv)
+                self.assertIsNotNone(reloaded_probes)
+                self.assertIn("face_map", reloaded_probes)
+                self.assertIn("smear_map", reloaded_probes)
+            finally:
+                latent_cache_mod._cache_dir = orig_dir
+
+    def test_workflows_06_07_08_integrity(self):
+        wf_dir = REPO_ROOT / "workflows"
+        for fname, expect_mode in [
+            ("06_MiniMax_H3_Ultra_V2.1.json", "off"),
+            ("07_MiniMax_H3_RefPack_RAMP_Studio.json", "off"),
+            ("08_MiniMax_H3_Joint_HD_TemporalHourglass.json", "anisotropic_3d"),
+        ]:
+            wf = json.loads((wf_dir / fname).read_text(encoding="utf-8"))
+            nodes = {n["id"]: n for n in wf["nodes"]}
+            hg_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3TemporalHourglass"]
+            self.assertEqual(len(hg_nodes), 1, f"{fname}: expected 1 MiniMaxH3TemporalHourglass node")
+            self.assertEqual(hg_nodes[0]["widgets_values"][0], expect_mode)
+            self.assertEqual(len(hg_nodes[0]["widgets_values"]), 15)
+            for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
+                self.assertIn(s_id, nodes)
+                self.assertIn(d_id, nodes)
+                self.assertIn(lid, nodes[s_id]["outputs"][s_slot].get("links") or [])
+                self.assertEqual(nodes[d_id]["inputs"][d_slot].get("link"), lid)
+            # Zero bounding-box overlaps
+            nlist = wf["nodes"]
+            for i in range(len(nlist)):
+                a = nlist[i]
+                for j in range(i + 1, len(nlist)):
+                    b = nlist[j]
+                    overlap = (
+                        a["pos"][0] < b["pos"][0] + b["size"][0]
+                        and a["pos"][0] + a["size"][0] > b["pos"][0]
+                        and a["pos"][1] < b["pos"][1] + b["size"][1]
+                        and a["pos"][1] + a["size"][1] > b["pos"][1]
+                    )
+                    self.assertFalse(overlap, f"{fname}: overlap between nodes {a['id']} and {b['id']}")
+
+    def test_face_probe_tiny_motion_promotion_and_zero_face_suppression(self):
+        # Tiny moving face (~0.4% of frame area, well below q98) in block 0 of a 12-token clip.
+        vid = torch.zeros(1, 24, 12, 32, 32)
+        for t_idx in range(1, 5):
+            vid[:, :, t_idx, 14:16, 14:16] = float(t_idx) * 2.5
+        dils_no_face, _, _, _ = motion_mod._auto_adaptive_block_dilations(vid)
+        self.assertEqual(dils_no_face[0], 1, "Sub-q98 tiny face motion should not promote without face probe.")
+
+        neg_face = torch.full((12, 16, 16), -4.0)
+        dils_neg_face, _, _, _ = motion_mod._auto_adaptive_block_dilations(vid, face_map=neg_face)
+        self.assertEqual(dils_neg_face[0], 1, "All-negative zero-face map must not falsely promote.")
+
+        pos_face = torch.full((12, 16, 16), -4.0)
+        pos_face[1:5, 7, 7] = 3.5
+        dils_pos_face, _, _, _ = motion_mod._auto_adaptive_block_dilations(vid, face_map=pos_face)
+        self.assertGreaterEqual(dils_pos_face[0], 2, "Calibrated positive face cells must promote tiny fast face.")
+
+        # Spatial/temporal grouping: all-negative face_map must compress identically to face_map=None.
+        plan_none = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=20, rows=8, cols=8, mode="temporal_phase_pure",
+            token_dilations=[4] * 20, token_pan=[False] * 20, global_t_indices=list(range(20)),
+            device=torch.device("cpu"), face_map=None, face_keep_percent=15.0,
+        )
+        plan_zero = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=20, rows=8, cols=8, mode="temporal_phase_pure",
+            token_dilations=[4] * 20, token_pan=[False] * 20, global_t_indices=list(range(20)),
+            device=torch.device("cpu"), face_map=torch.full((20, 8, 8), -3.0), face_keep_percent=15.0,
+        )
+        self.assertEqual(plan_none.merged_count, plan_zero.merged_count, "Zero-face frames must not lock 15% tokens.")
+
+        f_one = torch.full((20, 8, 8), -3.0)
+        f_one[:, 4, 4] = 4.0
+        plan_face = hourglass_groups.build_spatiotemporal_plan(
+            t_steps=20, rows=8, cols=8, mode="temporal_phase_pure",
+            token_dilations=[4] * 20, token_pan=[False] * 20, global_t_indices=list(range(20)),
+            device=torch.device("cpu"), face_map=f_one, face_keep_percent=15.0,
+        )
+        self.assertGreater(plan_face.merged_count, plan_none.merged_count, "Positive face patch + halo must stay native.")
+
+    def test_late_block_single_token_smear_and_calm_clip_safety(self):
+        # 1. Pure calm clip with low smear_map (~0.25-0.45 prob) must stay 100% 1x.
+        calm_vid = torch.zeros(1, 24, 17, 16, 16)
+        calm_vid[:, :, 1:] = 0.08 * torch.linspace(0.0, 1.0, 16).view(1, 1, 16, 1, 1)
+        calm_smear = torch.full((17, 8, 8), -1.0)  # sigmoid(-1.0) = 0.269
+        calm_smear[4, 2:4, 2:4] = 1.25  # moderate probe spike (0.777) with zero local motion -> blocked by dual guard!
+        dils_calm, _, _, _ = motion_mod._auto_adaptive_block_dilations(calm_vid, smear_map=calm_smear)
+        self.assertEqual(dils_calm, [1, 1, 1, 1], "Calm clip must never falsely promote.")
+
+        # 2. Late-block single-token lunge smear (calm t=0..3, burst+smear ONLY on token 4 of block 0) must promote!
+        lunge_vid = torch.zeros(1, 24, 17, 16, 16)
+        # Create real localized foreground motion ONLY on token 3->4 (step 2 of block 0), calm on steps 0..1.
+        lunge_vid[:, :, 4, 4:10, 4:10] = 0.65
+        lunge_smear = torch.full((17, 8, 8), -2.5)
+        lunge_smear[4, 2:5, 2:5] = 1.6  # sigmoid(1.6) = 0.832 on just token 4 (~14% of single frame, <3% of block!)
+        dils_no_probe, _, _, _ = motion_mod._auto_adaptive_block_dilations(lunge_vid)
+        self.assertEqual(dils_no_probe[0], 1, "Single-step moderate lunge should stay 1x without smear probe.")
+        dils_with_probe, _, _, _ = motion_mod._auto_adaptive_block_dilations(lunge_vid, smear_map=lunge_smear)
+        self.assertGreaterEqual(dils_with_probe[0], 2, "Per-token smear probe must promote isolated late-block smear.")
+        self.assertEqual(dils_with_probe[1], 1, "Adjacent calm block must stay 1x.")
+        self.assertEqual(dils_with_probe[2], 1, "Later calm block must stay 1x.")
+
+        # 3. 4x-adjacent ramp-up guard: calm neighbor stays 1x, ramping neighbor promotes to 2x.
+        ramp_vid = torch.zeros(1, 24, 22, 16, 16)
+        # Block 0 (t=0..4): completely calm.
+        # Block 1 (t=5..9): mild early movement + strong ramp lunge on step 2 (t=8->9) right before 4x block 2.
+        ramp_vid[:, :, 8, 4:10, 4:10] = 0.40
+        ramp_vid[:, :, 9, 4:10, 4:10] = 1.25
+        # Block 2 (t=10..14): extreme 4x fight burst across all steps (realistic H3 scale ~1.0).
+        for step_i, t_i in enumerate(range(11, 15)):
+            ramp_vid[:, :, t_i, 3:11, 3:11] = float(step_i + 1) * 0.95
+        # Block 3 (t=15..19): completely calm after fight.
+        dils_ramp, _, _, _ = motion_mod._auto_adaptive_block_dilations(ramp_vid)
+        self.assertEqual(dils_ramp[0], 1, "Calm block 0 must stay 1x.")
+        self.assertGreaterEqual(dils_ramp[2], 4, "Extreme fight block 2 must be 4x.")
+        self.assertGreaterEqual(dils_ramp[1], 2, "Ramping lunge block 1 touching 4x block 2 must promote to >=2x.")
+        self.assertEqual(dils_ramp[3], 1, "Calm block 3 touching 4x block 2 must stay 1x.")
+
+
+if __name__ == "__main__":
+    unittest.main()

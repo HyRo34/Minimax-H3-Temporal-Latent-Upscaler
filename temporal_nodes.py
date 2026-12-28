@@ -33,12 +33,15 @@ from .helpers import (
 from .motion import (
     _apply_block_mask,
     _auto_adaptive_block_dilations,
+    _auto_block_metrics,
     _auto_motion_windows,
     _block_holds,
     _block_initialize,
     _parse_manual_ranges,
     _parse_rf_steps,
+    compute_spatial_motion_grid,
 )
+from . import probes as _probes
 
 
 class MiniMaxH3TemporalUpscaler(io.ComfyNode):
@@ -165,6 +168,18 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     optional=True,
                     tooltip="Rectified-flow refinement steps for V3-B RF checkpoints ('auto' uses checkpoint metadata; ignored on deterministic stock/V1/V2/V3-A checkpoints).",
                 ),
+                io.Combo.Input(
+                    "spatial_motion_mask",
+                    options=["off", "soft_lock", "hard_lock"],
+                    default="off",
+                    optional=True,
+                    tooltip=(
+                        "Optional per-cell 3D repaint mask M(t,h,w) inside dilated Pass-2 bursts: "
+                        "'off' repaints full dilated frames; 'soft_lock'/'hard_lock' lock static background cells "
+                        "(0.15/0.0) while repainting moving foreground + disocclusion halo + faces at 1.0 "
+                        "(auto-disabled on camera pans). Pairs with MiniMaxH3TemporalHourglass Frozen-Context compression."
+                    ),
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="samples"),
@@ -261,13 +276,20 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
     def execute(cls, samples, conditioning, checkpoint, motion_mode="auto_adaptive_4x (1x/2x/3x/4x)",
                 spatial_scale=1.0, spatial_checkpoint="auto", manual_ranges="", four_x_method="auto",
                 latent_sharpen=0.0, vae=None, first_frame=None, last_frame=None,
-                guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto"):
+                guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto",
+                spatial_motion_mask="off"):
         parsed_rf_steps = _parse_rf_steps(rf_steps)
         video = _video(samples)
         src_audio = _audio(samples)
         world_len = (video.shape[2] - 2) // 5 * 17 + 5
         block_count = (video.shape[2] - 2) // 5 + 1
         extra = (manual_ranges or "").strip()
+        p1_probes = _probes.get_pass1_probes(video=video)
+        face_map_p1 = p1_probes.get("face_map") if p1_probes is not None else None
+        smear_map_p1 = p1_probes.get("smear_map") if p1_probes is not None else None
+        upstream_meta = _probes.get_temporal_metadata(video=video, t_steps=int(video.shape[2]))
+        global_means = None
+        spatial_diff_map = compute_spatial_motion_grid(video)
 
         detector_note = None
         block_dilations = None
@@ -315,13 +337,16 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         high_thresh = float(parts[1])
                 except ValueError as err:
                     raise ValueError("Threshold overrides must be numbers like '0.45,0.65,0.82'.") from err
-            block_dilations, windows, block_scores, gates = _auto_adaptive_block_dilations(
+            block_dilations, windows, block_scores, gates, global_means = _auto_adaptive_block_dilations(
                 video,
                 low_thresh=low_thresh,
                 mid_thresh=mid_thresh,
                 high_thresh=high_thresh,
                 max_dilation=max_dil,
                 max_avg_dilation=max_avg_dil,
+                face_map=face_map_p1,
+                smear_map=smear_map_p1,
+                return_details=True,
             )
             dilation = max(block_dilations) if block_dilations else 1
             if max_dil >= 4:
@@ -342,7 +367,9 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     abs_thresh = float(extra)
                 except ValueError as err:
                     raise ValueError("auto_2x/3x/4x threshold override must be a float such as '0.45'.") from err
-            windows, block_scores, gate = _auto_motion_windows(video, abs_thresh=abs_thresh)
+            windows, block_scores, gate = _auto_motion_windows(
+                video, abs_thresh=abs_thresh, face_map=face_map_p1, smear_map=smear_map_p1
+            )
             detector_note = (
                 f"Auto detector (gate={gate}, scores={block_scores}): "
                 + (f"selected {windows}." if windows else "no high-motion blocks detected (1x passthrough).")
@@ -375,6 +402,9 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         else:
             holds = _block_holds(world_len, windows, dilation) if dilation > 1 else [1] * world_len
             block_dilations = [holds[min(block_idx * 17, world_len - 1)] for block_idx in range(block_count)]
+
+        if global_means is None:
+            _, _, _, global_means = _auto_block_metrics(video, face_map=face_map_p1, smear_map=smear_map_p1)
 
         needs_temporal = any(h > 1 for h in holds)
         spatial_scale = float(spatial_scale or 1.0)
@@ -481,9 +511,19 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             spatial_note = f"Decoupled {spatial_scale:g}x spatial ({target_hw[1]*16}x{target_hw[0]*16}) via {spatial_name}."
             report += f"\n{spatial_note}"
 
-        _apply_block_mask(base_video, output, holds, spatial_scale=spatial_scale if needs_spatial else 1.0)
+        _apply_block_mask(
+            base_video,
+            output,
+            holds,
+            spatial_scale=spatial_scale if needs_spatial else 1.0,
+            spatial_motion_mask=spatial_motion_mask,
+            diff_map=spatial_diff_map,
+            global_means=global_means,
+            face_map=face_map_p1,
+            smear_map=smear_map_p1,
+        )
         video_mask, _ = output["noise_mask"].unbind()
-        full_tokens = int((video_mask[0, 0, :, 0, 0] >= 0.999).sum().item())
+        full_tokens = int((video_mask.amax(dim=(0, 1, 3, 4)) > 1e-6).sum().item())
         report = "\n".join(line for line in report.splitlines() if not line.startswith(("copied verbatim", "inserted (mask")))
         report += f"\nPass-2 repaint mask: {full_tokens} of {video_mask.shape[2]} video tokens active."
         if detector_note:
@@ -677,6 +717,45 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             out_vid = _latent_norm_preserving_unsharp(out_vid, strength=float(latent_sharpen))
             output["samples"] = NestedTensor((out_vid, out_aud))
             report += f"\nLatent unsharp: strength={float(latent_sharpen):.2f} (norm-preserving)."
+
+        out_fp = _probes.latent_fingerprint(out_vid)
+        if motion_mode == "off (spatial only)" and upstream_meta is not None and int(upstream_meta["t_dil"]) == int(out_vid.shape[2]):
+            _probes.store_temporal_metadata(
+                out_fp,
+                block_dilations=upstream_meta["block_dilations"],
+                holds=upstream_meta["holds"],
+                diff_map=upstream_meta.get("diff_map"),
+                global_means=upstream_meta["global_means"],
+                pan_flags=upstream_meta["pan_flags"],
+                t_base=upstream_meta["t_base"],
+                t_dil=int(out_vid.shape[2]),
+                rows=max(1, (int(out_vid.shape[3]) + 1) // 2),
+                cols=max(1, (int(out_vid.shape[4]) + 1) // 2),
+                spatial_scale=spatial_scale,
+                crop_t0=0,
+                crop_t1=int(out_vid.shape[2]),
+                face_map=upstream_meta.get("face_map") if face_map_p1 is None else face_map_p1,
+                smear_map=upstream_meta.get("smear_map") if smear_map_p1 is None else smear_map_p1,
+            )
+        else:
+            pan_flags = [float(g) >= 0.90 for g in (global_means or [])]
+            _probes.store_temporal_metadata(
+                out_fp,
+                block_dilations=block_dilations,
+                holds=holds,
+                diff_map=spatial_diff_map,
+                global_means=global_means or [0.0] * len(block_dilations),
+                pan_flags=pan_flags,
+                t_base=int(video.shape[2]),
+                t_dil=int(out_vid.shape[2]),
+                rows=max(1, (int(out_vid.shape[3]) + 1) // 2),
+                cols=max(1, (int(out_vid.shape[4]) + 1) // 2),
+                spatial_scale=spatial_scale,
+                crop_t0=0,
+                crop_t1=int(out_vid.shape[2]),
+                face_map=face_map_p1,
+                smear_map=smear_map_p1,
+            )
         est_tokens = _estimate_pass2_tokens(out_vid, out_aud)
         report += f"\nEstimated Pass-2 AV tokens: ~{est_tokens:,}."
         if detector_note:
@@ -1118,8 +1197,28 @@ class MiniMaxH3CropMotionWindow(io.ComfyNode):
             return io.NodeOutput(samples, conditioning, json.dumps({"cropped": False, "reason": "empty_audio_slice"}), guide_latent)
 
         cropped_samples = dict(samples)
-        cropped_samples["samples"] = NestedTensor((full_vid[:, :, t0:t1].clone(), full_aud[..., a0:a1].clone()))
+        crop_vid = full_vid[:, :, t0:t1].clone()
+        cropped_samples["samples"] = NestedTensor((crop_vid, full_aud[..., a0:a1].clone()))
         cropped_samples["noise_mask"] = NestedTensor((full_vid_mask[:, :, t0:t1].clone(), full_aud_mask[..., a0:a1].clone()))
+        full_meta = _probes.get_temporal_metadata(video=full_vid, t_steps=t_full)
+        if full_meta is not None:
+            _probes.store_temporal_metadata(
+                _probes.latent_fingerprint(crop_vid),
+                block_dilations=full_meta["block_dilations"],
+                holds=full_meta["holds"],
+                diff_map=full_meta.get("diff_map"),
+                global_means=full_meta["global_means"],
+                pan_flags=full_meta["pan_flags"],
+                t_base=full_meta["t_base"],
+                t_dil=full_meta["t_dil"],
+                rows=full_meta["rows"],
+                cols=full_meta["cols"],
+                spatial_scale=full_meta["spatial_scale"],
+                crop_t0=t0,
+                crop_t1=t1,
+                face_map=full_meta.get("face_map"),
+                smear_map=full_meta.get("smear_map"),
+            )
         cropped_cond = _slice_h3_conditioning_for_crop(conditioning, f0, f1, a0, a1)
         cropped_guide = guide_latent
         if guide_latent is not None and isinstance(guide_latent, dict) and "samples" in guide_latent:
@@ -1202,6 +1301,25 @@ class MiniMaxH3MergeMotionWindow(io.ComfyNode):
         out = dict(full_samples)
         out["samples"] = NestedTensor((stitched, full_aud))
         out.pop("noise_mask", None)
+        prev_meta = _probes.get_temporal_metadata(video=full_vid, t_steps=t_full)
+        if prev_meta is not None:
+            _probes.store_temporal_metadata(
+                _probes.latent_fingerprint(stitched),
+                block_dilations=prev_meta["block_dilations"],
+                holds=prev_meta["holds"],
+                diff_map=prev_meta.get("diff_map"),
+                global_means=prev_meta["global_means"],
+                pan_flags=prev_meta["pan_flags"],
+                t_base=prev_meta["t_base"],
+                t_dil=t_full,
+                rows=prev_meta["rows"],
+                cols=prev_meta["cols"],
+                spatial_scale=prev_meta["spatial_scale"],
+                crop_t0=0,
+                crop_t1=t_full,
+                face_map=prev_meta.get("face_map"),
+                smear_map=prev_meta.get("smear_map"),
+            )
         return io.NodeOutput(out)
 
 

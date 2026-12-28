@@ -75,7 +75,10 @@ def _load_cached_av_streams(cache_key: str):
         return None
     from safetensors.torch import load_file
     tensors = load_file(str(path), device="cpu")
-    keys = sorted(tensors.keys(), key=lambda k: int(k.split("_")[-1]) if k.startswith("stream_") else 0)
+    keys = sorted(
+        (k for k in tensors.keys() if k.startswith("stream_")),
+        key=lambda k: int(k.split("_")[-1]),
+    )
     return [tensors[k].to(dtype=torch.float32) for k in keys]
 
 

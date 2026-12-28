@@ -13,10 +13,19 @@ import comfy.utils
 
 TEMPORAL_MODELS = "h3_temporal_models"
 SPATIAL_MODELS = "latent_upscale_models"
+PROBE_MODELS = "h3_probes"
 CATEGORY = "MiniMax H3/Temporal Upscaler"
 
 folder_paths.folder_names_and_paths.setdefault(TEMPORAL_MODELS, ([], {".safetensors"}))
 folder_paths.add_model_folder_path(TEMPORAL_MODELS, str(Path(folder_paths.models_dir) / TEMPORAL_MODELS))
+folder_paths.folder_names_and_paths.setdefault(PROBE_MODELS, ([], {".safetensors"}))
+folder_paths.add_model_folder_path(PROBE_MODELS, str(Path(folder_paths.models_dir) / PROBE_MODELS))
+
+
+def _probe_options():
+    names = folder_paths.get_filename_list(PROBE_MODELS) if PROBE_MODELS in folder_paths.folder_names_and_paths else []
+    files = [name for name in sorted(names) if name.lower().endswith(".safetensors")]
+    return ["none", *files]
 
 
 def _pick_default_temporal_checkpoint(models):

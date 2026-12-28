@@ -605,14 +605,29 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     pr_ref = to_ref.setdefault("patches_replace", {})
                     dit_ref = dict(pr_ref.get("dit") or {})
                     saved_skip_dit = pr_ref.get("dit")
-                    for bi in skip_refine_ids:
+                    hg_cfg = to_ref.get("_h3_temporal_hourglass_cfg")
+                    safe_skip_ids = list(skip_refine_ids)
+                    if isinstance(hg_cfg, dict) and hg_cfg.get("mode", "off") != "off":
+                        hg_begin = int(hg_cfg.get("begin", 4))
+                        hg_stop = int(hg_cfg.get("stop", 33))
+                        colliding = [bi for bi in safe_skip_ids if hg_begin <= bi <= hg_stop]
+                        if colliding:
+                            logging.warning(
+                                "[MiniMaxH3FastPatch] Dropping refine_skip_blocks %s that collide with active Temporal Hourglass span [%d..%d].",
+                                colliding,
+                                hg_begin,
+                                hg_stop,
+                            )
+                            safe_skip_ids = [bi for bi in safe_skip_ids if not (hg_begin <= bi <= hg_stop)]
+                    for bi in safe_skip_ids:
                         dit_ref[("double_block", bi)] = _skip_refine_block
                     pr_ref["dit"] = dit_ref
-                    logging.info(
-                        "[MiniMaxH3FastPatch] Pass-2/3 H3-Tiny block skip active: skipping %d/50 blocks (%s).",
-                        len(skip_refine_ids),
-                        refine_skip_blocks,
-                    )
+                    if safe_skip_ids:
+                        logging.info(
+                            "[MiniMaxH3FastPatch] Pass-2/3 H3-Tiny block skip active: skipping %d/50 blocks (%s).",
+                            len(safe_skip_ids),
+                            ",".join(str(x) for x in safe_skip_ids),
+                        )
                 if oom_guard_on and guider is not None:
                     t_lat, h_lat, w_lat, vid_tok, static_ref_tok, synced_ref_per_t = _estimate_h3_tokens(
                         latent_image, latent_shapes, getattr(guider, "conds", None)
@@ -641,6 +656,15 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         has_active_lora = active_lora_gb > 0.01
                         dense_budget = int(28_000 * vram_scale)
                         full_ctx_budget = int((56_000 if has_active_lora else 60_000) * vram_scale)
+                        hg_cfg = guider.model_options.get("transformer_options", {}).get("_h3_temporal_hourglass_cfg")
+                        hg_active_refine = (
+                            is_refine
+                            and isinstance(hg_cfg, dict)
+                            and hg_cfg.get("mode", "off") not in ("off", "temporal_light_kv")
+                            and sparse_patch is not None
+                        )
+                        if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
+                            full_ctx_budget = int(full_ctx_budget * 1.20)
                         # Pass-1 Quality Guard: 5s-10s clips (10K-22K tokens) should never suffer 10% Spark-Attn
                         # from step 1 while forming global lighting, faces, and composition. Keep Pass 1 dense
                         # up to 24K tokens (under auto_spark), and if larger keep the first 25% of steps dense + >=20% Spark.
@@ -752,6 +776,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
                             win_budget = int((52_000 if has_active_lora else 56_000) * vram_scale)
+                            if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
+                                win_budget = int(win_budget * 1.15)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary

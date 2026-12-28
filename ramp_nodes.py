@@ -830,6 +830,7 @@ class _H3RampAttention:
 
             return previous(args, {**extra, "original_block": run}) if previous is not None else run(args)
 
+        patch._h3_ramp_wrapper = True
         return patch
 
     def _previous(self, kwargs):
@@ -846,7 +847,7 @@ class _H3RampAttention:
         cache = ctx.setdefault("plans", {})
         uncond = 1 in (transformer_options.get("cond_or_uncond") or ())
         progress = _sampling_progress(transformer_options)
-        key = (id(layout), round(progress, 4), uncond)
+        key = (id(layout), int(seq_len), round(progress, 4), uncond)
         if key in cache:
             return cache[key]
         payload = ctx["payload"]

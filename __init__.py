@@ -36,9 +36,11 @@ from .latent_cache_nodes import (
 )
 from .helpers import (
     CATEGORY,
+    PROBE_MODELS,
     SPATIAL_MODELS,
     TEMPORAL_MODELS,
 )
+from .hourglass_nodes import MiniMaxH3TemporalHourglass
 from .ramp_nodes import MiniMaxH3RefAttention
 from .refpack_nodes import (
     MiniMaxH3RefPackCondition,
@@ -75,6 +77,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3MergeMotionWindow,
             MiniMaxH3TemporalVAEDecode,
             MiniMaxH3FastPatch,
+            MiniMaxH3TemporalHourglass,
             MiniMaxH3MultiBypassLoRA,
             MiniMaxH3ICUpscaleCondition,
             MiniMaxH3TaoMateUpsamplerLoader,
