@@ -766,6 +766,44 @@ class TestTemporalHourglass(unittest.TestCase):
         eng_p2 = hourglass_nodes.TemporalHourglassEngine(dm, mode="temporal_phase_pure", pass_scope="pass2_only")
         self.assertTrue(eng_p2._pass_allows_hourglass(2, 0.75, cur_vid_tokens=12480, has_context_window=False))
 
+    def test_pass3_keeps_sequential_carry_anchors_uncompressed(self):
+        # Verify Pass 3 disables compress_frozen_context so carried mask=0 anchor frames stay 100% native.
+        dm = _TinyMockH3Model(num_blocks=12, hidden=64)
+        eng = hourglass_nodes.TemporalHourglassEngine(
+            dm, mode="temporal_phase_pure", pass_scope="auto_pass2_and_3",
+            first_blocks=2, last_blocks=4, compress_frozen_context=True,
+        )
+        t_steps, rows, cols = 12, 4, 4
+        probes_mod.store_temporal_metadata(
+            "latest",
+            block_dilations=[1, 1, 1], holds=[1] * 39, diff_map=torch.zeros(12, 4, 4),
+            global_means=[0.1, 0.1, 0.1], pan_flags=[False, False, False],
+            t_base=12, t_dil=12, rows=4, cols=4, spatial_scale=2.3,
+        )
+        # Simulate carried mask=0 on first 7 tokens, active mask=1 on remaining 5 tokens (1x blocks).
+        mask_rows = torch.cat([
+            torch.ones(7 * rows * cols, dtype=torch.long),   # frozen (largest row id)
+            torch.zeros(5 * rows * cols, dtype=torch.long),  # active
+        ])
+        layout = SimpleNamespace(
+            signature=(4, t_steps, rows * 2, cols * 2, 0),
+            segments=[(0, 4, "text"), (4, 4 + t_steps * rows * cols, "video")],
+        )
+        args = {
+            "img": torch.zeros(4 + t_steps * rows * cols, 64),
+            "layout": layout,
+            "mod_segments": [(0, 4, 0), (4, 4 + t_steps * rows * cols, mask_rows)],
+            "transformer_options": {},
+        }
+        state_p2 = SimpleNamespace(pass_id=2, meta=probes_mod.get_temporal_metadata(), t_steps=t_steps, rows=rows, cols=cols)
+        state_p3 = SimpleNamespace(pass_id=3, meta=probes_mod.get_temporal_metadata(), t_steps=t_steps, rows=rows, cols=cols)
+        # Pass 2 compresses frozen mask=0 frames; Pass 3 keeps them 100% native (returns None -> no merge on 1x).
+        plan_p2 = eng._build_plan_for_call(state_p2, args)
+        plan_p3 = eng._build_plan_for_call(state_p3, args)
+        self.assertIsNotNone(plan_p2, "Pass 2 should compress frozen mask=0 context frames.")
+        self.assertGreater(plan_p2.frozen_compressed, 0)
+        self.assertIsNone(plan_p3, "Pass 3 must keep carried mask=0 anchor frames 100% uncompressed.")
+
 
 if __name__ == "__main__":
     unittest.main()

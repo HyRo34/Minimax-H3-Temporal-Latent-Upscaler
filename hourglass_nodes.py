@@ -338,7 +338,9 @@ class TemporalHourglassEngine:
             face_keep_percent=self.face_keep_percent,
             smear_keep_percent=self.smear_keep_percent,
             disocclusion_pad=self.disocclusion_pad,
-            compress_frozen_context=self.compress_frozen_context,
+            # Keep Pass-3 sequential-carry anchor frames (mask=0) 100% native so every HD window attends
+            # directly to uncompressed fine details (signs/buttons/belts) from the prior window.
+            compress_frozen_context=(self.compress_frozen_context and state.pass_id != 3),
         )
         if plan.merged_count >= plan.native_count:
             return None

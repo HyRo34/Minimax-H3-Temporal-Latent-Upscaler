@@ -27,6 +27,126 @@ from .bypass_lora import (
 _H3_PRUNED_LAYOUT_CACHE = {}
 
 
+class _H3SequentialContextHandler(comfy.context_windows.IndexListContextHandler):
+    """IndexListContextHandler that propagates `context_window` to Hourglass during sequential carry
+    and only updates newly-owned frames in the carry buffer (preserving prior windows bit-for-bit)."""
+
+    def _sample_windows(
+        self,
+        executor,
+        guider,
+        sigmas,
+        extra_args,
+        callback,
+        noise,
+        latent_image,
+        denoise_mask,
+        disable_pbar,
+        window_state,
+        windows,
+        total_steps,
+    ):
+        model = guider.inner_model
+        steps = len(sigmas) - 1
+        cond_lists = list(guider.conds.values())
+        dims = window_state.modality_dims
+
+        def unpack(t, shapes):
+            return list(comfy.utils.unpack_latents(t, shapes)) if window_state.is_multimodal else [t]
+
+        def pack(parts):
+            return comfy.utils.pack_latents(parts) if window_state.is_multimodal else (parts[0], [parts[0].shape])
+
+        shapes = window_state.latent_shapes
+        noise_parts = unpack(noise, shapes)
+        mask_parts = unpack(denoise_mask, shapes) if denoise_mask is not None else None
+        state = [torch.empty_like(p) for p in noise_parts]
+        clean = [p.clone() for p in unpack(latent_image, shapes)]
+        owned = [0] * len(dims)
+        base_mo = {k: v for k, v in extra_args["model_options"].items() if k != "context_handler"}
+        conds, latent_shapes = guider.conds, model.latent_shapes
+
+        for wi, window in enumerate(windows):
+            warm_args = {**extra_args, "model_options": dict(base_mo)}
+            warm_to = dict(base_mo.get("transformer_options", {}))
+            warm_to["context_window"] = window
+            warm_args["model_options"]["transformer_options"] = warm_to
+            if extra_args.get("seed") is not None:
+                warm_args["seed"] = extra_args["seed"] + wi
+            mod_windows = [window.get_window_for_modality(m) for m in range(len(dims))]
+            sub_noise, sub_shapes = pack([w.get_tensor(p) for w, p in zip(mod_windows, noise_parts)])
+            sub_latent, _ = pack([w.get_tensor(p) for w, p in zip(mod_windows, clean)])
+            masks = [w.get_tensor(p) for w, p in zip(mod_windows, mask_parts)] if mask_parts is not None else None
+            held_primary = 0
+            for m, w in enumerate(mod_windows):
+                held = owned[m] - w.index_list[0]
+                if held > 0:
+                    start = max(0, held - self.sequential_carry) if m == 0 else 0
+                    if m == 0:
+                        held_primary = held - start
+                    if masks is None:
+                        masks = [torch.ones_like(p) for p in unpack(sub_noise, sub_shapes)]
+                    masks[m].narrow(dims[m], start, held - start).zero_()
+            sub_mask = pack(masks)[0] if masks is not None else None
+
+            logging.info(
+                "Context window (carry) %d/%d: frames %d-%d of %d (held %dt)",
+                wi + 1,
+                len(windows),
+                window.index_list[0],
+                window.index_list[-1],
+                window_state.latents[0].shape[self.dim],
+                held_primary,
+            )
+
+            sub_conds = [self.get_resized_cond(c, window_state.latents[0], window) for c in cond_lists]
+            window_state.patch_latent_shapes(sub_conds, sub_shapes)
+            if sub_mask is not None:
+                mask_conds = model.denoise_mask_conds(sub_mask, sub_shapes)
+                for c in sub_conds:
+                    for item in c or []:
+                        item["model_conds"].update(mask_conds)
+
+            def window_callback(i, x0, x, total):
+                for m, (w, p) in enumerate(zip(mod_windows, unpack(x0, sub_shapes))):
+                    local = max(0, owned[m] - w.index_list[0])
+                    n = len(w.index_list) - local
+                    if n > 0:
+                        clean[m].narrow(dims[m], w.index_list[0] + local, n).copy_(p.narrow(dims[m], local, n))
+                if callback is not None:
+                    full = pack(clean)[0]
+                    callback(wi * steps + i, full, full, total_steps)
+
+            guider.conds = dict(zip(conds.keys(), sub_conds))
+            model.latent_shapes = sub_shapes if window_state.is_multimodal else latent_shapes
+            try:
+                out = executor(guider, sigmas, warm_args, window_callback, sub_noise, sub_latent, sub_mask, disable_pbar)
+            finally:
+                guider.conds, model.latent_shapes = conds, latent_shapes
+            out_state = model.model_sampling.noise_scaling(sigmas[-1], torch.zeros_like(out), out)
+            for m, (w, x_part, x_clean_part) in enumerate(zip(mod_windows, unpack(out_state, sub_shapes), unpack(out, sub_shapes))):
+                local = max(0, owned[m] - w.index_list[0])
+                n = len(w.index_list) - local
+                if n > 0:
+                    state[m].narrow(dims[m], w.index_list[0] + local, n).copy_(x_part.narrow(dims[m], local, n))
+                    if float(sigmas[-1]) <= 1e-6:
+                        clean[m].narrow(dims[m], w.index_list[0] + local, n).copy_(x_clean_part.narrow(dims[m], local, n))
+                owned[m] = w.index_list[-1] + 1
+
+        return pack(state)[0]
+
+
+def _h3_context_sampler_wrapper(executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs):
+    model_options = extra_args.get("model_options", None) if isinstance(extra_args, dict) else None
+    handler = model_options.get("context_handler", None) if isinstance(model_options, dict) else None
+    if handler is not None and getattr(handler, "sequential_steps", 0) > 0:
+        return handler.sample_sequential(executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs)
+    if handler is not None and getattr(handler, "freenoise", False):
+        conds = [guider.conds.get("positive", guider.conds.get("negative", []))]
+        noise = handler._apply_freenoise(noise, conds, extra_args["seed"], guider.model_patcher.model)
+    return executor(guider, sigmas, extra_args, callback, noise, *args, **kwargs)
+
+
 class _H3DiffusionCache:
     """100%-Skip Sigma-Phase Diffusion Residual Cache with spatial-patch & temporal motion guard for MiniMax H3.
 
@@ -811,8 +931,18 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 )
                                 if not is_refine and n_steps >= 4:
                                     try:
-                                        guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(
+                                        guider.model_options["context_handler"] = _H3SequentialContextHandler(
                                             **ctx_kwargs, sequential_steps=2, sequential_carry=2,
+                                        )
+                                    except TypeError:
+                                        guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
+                                elif is_refine and pass_id == 3 and synced_ref_per_t == 0 and ov_t >= 5:
+                                    # Carry previous window's clean HD latents (mask=0 across the 7t overlap)
+                                    # into the next Pass-3 window so fine static details (text/signs/buttons/belts)
+                                    # stay locked across all 1080p ContextWindows instead of re-hallucinating per window.
+                                    try:
+                                        guider.model_options["context_handler"] = _H3SequentialContextHandler(
+                                            **ctx_kwargs, sequential_steps=1, sequential_carry=ov_t,
                                         )
                                     except TypeError:
                                         guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
@@ -821,9 +951,12 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 added_ctx_handler = True
                                 logging.info(
                                     "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d, active_lora=%.2f GB, eff_vram=%.1f GB); "
-                                    "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df).",
+                                    "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df, carry=%dt).",
                                     total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget, active_lora_gb, eff_vram_gb,
                                     win_t, ((win_t - 2) // 5) * 17 + 5, ov_t, ((ov_t - 2) // 5) * 17 + 5,
+                                    getattr(guider.model_options["context_handler"], "sequential_carry", 0)
+                                    if getattr(guider.model_options["context_handler"], "sequential_steps", 0) > 0
+                                    else 0,
                                 )
                 try:
                     return sample_fn(*args, **kwargs)
@@ -854,6 +987,11 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
                 "MiniMaxH3FastPatch_outer_gate",
                 _outer_sample_gate,
+            )
+            m.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.SAMPLER_SAMPLE,
+                "MiniMaxH3FastPatch_context_carry",
+                _h3_context_sampler_wrapper,
             )
 
         # Continuous-ODE step-gated ref drop + 3D-RoPE-preserving reference token pruning:
