@@ -558,6 +558,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -587,7 +595,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         true,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -1138,7 +1147,7 @@
     },
     {
       "id": 14,
-      "type": "VAELoader",
+      "type": "MiniMaxH3CrispVAELoader",
       "pos": [
         940,
         275
@@ -1175,13 +1184,12 @@
           ]
         }
       ],
-      "title": "Video VAE (Sol-H3 INT8)",
+      "title": "Video VAE (CrispVAE All-in-One INT8)",
       "properties": {
-        "Node name for S&R": "VAELoader",
-        "cnr_id": "comfy-core"
+        "Node name for S&R": "MiniMaxH3CrispVAELoader"
       },
       "widgets_values": [
-        "minimax_h3_sol_vae_int8_convrot.safetensors"
+        "minimax_h3_crispvae_enc_int8_convrot.safetensors"
       ]
     },
     {
@@ -1551,6 +1559,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1569,9 +1585,9 @@
       "widgets_values": [
         "minimax_h3\\minimax_pi_h3_1_5_4step_fl2va_pruned_rank_64_fp16.safetensors",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)",
-        "none",
-        1.0,
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)",
+        "minimax_h3\\minimax_h3_fl2v_turbo_silver_dareties_comfy_full_v3.1_frobenius.safetensors",
+        0.85,
         "pass3_only",
         "none",
         1.0,
@@ -1580,7 +1596,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         false,
-        0.85
+        0.965,
+        0.42
       ],
       "color": "#333",
       "bgcolor": "#222"
@@ -2220,12 +2237,12 @@
           ]
         }
       ],
-      "title": "Pass 1 Schedule (piflow_4step \u00b7 piflow_5step Max)",
+      "title": "Pass 1 Schedule (two_phase_piflow_5step \u00b7 2 Base + 3 Pi-H3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "piflow_4step",
+        "two_phase_piflow_5step",
         12,
         1.0,
         false
@@ -3363,7 +3380,7 @@
         true,
         0.0
       ],
-      "title": "Temporal VAE Decode (Sol-H3)"
+      "title": "Temporal VAE Decode (CrispVAE)"
     },
     {
       "id": 42,

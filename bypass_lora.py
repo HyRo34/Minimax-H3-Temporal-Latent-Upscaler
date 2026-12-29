@@ -25,7 +25,7 @@ _H3_ACTIVE_PASS_CONTEXT = []
 _H3_LAST_PASS1_AREA = [0]
 _H3_CURRENT_STEP_SIGMA = [1.0]
 _H3_STEP_GATED_ACTIVE = [False]
-_STEP_GATED_MODES = {"p1_gt", "p1_le", "after_p1_layout", "p3_gt", "p3_le"}
+_STEP_GATED_MODES = {"p1_gt", "p1_le", "p1_le_and_p2", "after_p1_layout", "p3_gt", "p3_le"}
 _TWO_PHASE_RAMP_HALF_WIDTH = 0.0
 
 
@@ -256,6 +256,8 @@ def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
         return pass_id in (2, 3)
     if gate_mode in ("p1_gt", "p1_le"):
         return pass_id == 1
+    if gate_mode == "p1_le_and_p2":
+        return pass_id in (1, 2)
     if gate_mode in ("p3_gt", "p3_le"):
         return pass_id == 3
     if gate_mode == "after_p1_layout":
@@ -272,6 +274,8 @@ def _step_gate_weight(gate_mode, split_sigma, pass_id, step_sigma, ramp_hw=_TWO_
     if gate_mode not in _STEP_GATED_MODES:
         return 1.0
     if gate_mode == "after_p1_layout" and pass_id != 1:
+        return 1.0
+    if gate_mode == "p1_le_and_p2" and pass_id == 2:
         return 1.0
     if gate_mode in ("p3_gt", "p3_le"):
         if pass_id != 3:
@@ -768,6 +772,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_and_pass3",
         "pass1_layout_only (sigma > split)",
         "pass1_finish_only (sigma <= split)",
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)",
         "after_pass1_layout (P1 finish + P2 + P3)",
         "pass3_high_sigma (sigma > p3_split)",
         "pass3_low_sigma (sigma <= p3_split)",
@@ -782,6 +787,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_and_pass3": "p23",
         "pass1_layout_only (sigma > split)": "p1_gt",
         "pass1_finish_only (sigma <= split)": "p1_le",
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)": "p1_le_and_p2",
         "after_pass1_layout (P1 finish + P2 + P3)": "after_p1_layout",
         "pass3_high_sigma (sigma > p3_split)": "p3_gt",
         "pass3_low_sigma (sigma <= p3_split)": "p3_le",

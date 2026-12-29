@@ -659,10 +659,16 @@ class TestTemporalHourglass(unittest.TestCase):
             self.assertEqual(len(hg_nodes), 1, f"{fname}: expected 1 MiniMaxH3TemporalHourglass node")
             self.assertEqual(hg_nodes[0]["widgets_values"][0], expect_mode)
             self.assertEqual(len(hg_nodes[0]["widgets_values"]), 15)
+            crisp_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3CrispVAELoader"]
+            self.assertEqual(len(crisp_nodes), 1, f"{fname}: expected 1 MiniMaxH3CrispVAELoader node")
+            self.assertEqual(crisp_nodes[0]["widgets_values"][0], "minimax_h3_crispvae_enc_int8_convrot.safetensors")
+            self.assertEqual(nodes[33]["widgets_values"][0], "two_phase_piflow_5step")
+            self.assertEqual(
+                nodes[81]["widgets_values"][2],
+                "pass1_finish_and_pass2 (P1 sigma <= split + P2)",
+            )
+            self.assertAlmostEqual(float(nodes[81]["widgets_values"][13]), 0.965, places=4)
             if fname in ("06_MiniMax_H3_Ultra_V2.1.json", "07_MiniMax_H3_RefPack_RAMP_Studio.json"):
-                crisp_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3CrispVAELoader"]
-                self.assertEqual(len(crisp_nodes), 1, f"{fname}: expected 1 MiniMaxH3CrispVAELoader node")
-                self.assertEqual(crisp_nodes[0]["widgets_values"][0], "minimax_h3_crispvae_enc_int8_convrot.safetensors")
                 fresca_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3FreqAnchor"]
                 self.assertEqual(len(fresca_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3FreqAnchor node")
                 self.assertEqual(fresca_nodes[0]["widgets_values"][0], "freq_split")
@@ -881,6 +887,15 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_le", 0.42, 3, 0.66), 0.0, places=5)
         self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_gt", 0.42, 3, 0.30), 0.0, places=5)
         self.assertAlmostEqual(bypass_mod._step_gate_weight("p3_le", 0.42, 3, 0.30), 1.0, places=5)
+        # Two-Phase Pass-1 finish + Pass 2 (pure base on P1 > split, active on P1 <= split & P2, off on P3)
+        self.assertTrue(bypass_mod._bypass_gate_allows("p1_le_and_p2", 0.965, 1, 1.0))
+        self.assertTrue(bypass_mod._bypass_gate_allows("p1_le_and_p2", 0.965, 2, 0.75))
+        self.assertFalse(bypass_mod._bypass_gate_allows("p1_le_and_p2", 0.965, 3, 0.64))
+        self.assertEqual(bypass_mod._step_gate_weight("p1_le_and_p2", 0.965, 1, 1.00), 0.0)
+        self.assertEqual(bypass_mod._step_gate_weight("p1_le_and_p2", 0.965, 1, 0.985), 0.0)
+        self.assertEqual(bypass_mod._step_gate_weight("p1_le_and_p2", 0.965, 1, 0.960), 1.0)
+        self.assertEqual(bypass_mod._step_gate_weight("p1_le_and_p2", 0.965, 2, 0.750), 1.0)
+        self.assertEqual(bypass_mod._step_gate_weight("p1_le_and_p2", 0.965, 3, 0.640), 0.0)
 
     def test_pass3_freq_anchor_fresca_math_and_mask_safety(self):
         adv_mod = importlib.import_module("h3_latent_4x_tools.advanced_nodes")
