@@ -758,22 +758,25 @@ class TaoMateSpatialLatentUpscaler(MiniMaxH3LatentUpscaler):
 
 
 class _H3CausalFourierScaleEmbedding2D(nn.Module):
-    """LBH v1 Fourier embedding of (scale_h, scale_w, tier - 1) used by H3-Causal-Upsampler."""
+    """LBH v1 Fourier embedding of (scale_h, scale_w[, tier - 1]) used by H3-Causal and LBH-2D."""
 
-    def __init__(self, embed_dim, num_frequencies=16, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
+    def __init__(self, embed_dim, num_frequencies=16, tier_dim=32, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
         super().__init__()
         self.num_frequencies = int(num_frequencies)
+        self.tier_dim = int(tier_dim)
+        in_dim = 4 * self.num_frequencies + self.tier_dim
         self.linear = nn.Sequential(
-            operations.Linear(6 * self.num_frequencies, embed_dim, dtype=dtype, device=device),
+            operations.Linear(in_dim, embed_dim, dtype=dtype, device=device),
             nn.SiLU(),
             operations.Linear(embed_dim, embed_dim, dtype=dtype, device=device),
         )
 
     def forward(self, scale_h, scale_w, tier, device, dtype):
         frequencies = 2.0 ** torch.arange(self.num_frequencies, device=device, dtype=torch.float32)
-        phases = torch.tensor(
-            [float(scale_h), float(scale_w), float(tier - 1)], device=device, dtype=torch.float32
-        )[:, None] * frequencies[None]
+        vals = [float(scale_h), float(scale_w)]
+        if self.tier_dim > 0:
+            vals.append(float((1.0 if tier is None else tier) - 1.0))
+        phases = torch.tensor(vals, device=device, dtype=torch.float32)[:, None] * frequencies[None]
         value = torch.cat((phases.sin(), phases.cos()), dim=1).reshape(1, -1)
         return self.linear(value.to(dtype=dtype))
 
@@ -818,6 +821,7 @@ class _H3CausalLatentResizer(nn.Module):
         blocks=12,
         embed_dim=128,
         num_frequencies=16,
+        tier_dim=32,
         dropout=0.1,
         dtype=None,
         device=None,
@@ -825,7 +829,12 @@ class _H3CausalLatentResizer(nn.Module):
     ):
         super().__init__()
         self.embed = _H3CausalFourierScaleEmbedding2D(
-            embed_dim, num_frequencies=num_frequencies, dtype=dtype, device=device, operations=operations
+            embed_dim,
+            num_frequencies=num_frequencies,
+            tier_dim=tier_dim,
+            dtype=dtype,
+            device=device,
+            operations=operations,
         )
         self.conv_in = operations.Conv2d(in_channels, channels, 3, padding=1, dtype=dtype, device=device)
         self.in_blocks = nn.ModuleList(
@@ -1002,6 +1011,189 @@ class H3CausalSpatialLatentUpscaler(nn.Module):
         return self.forward(x, (out_t, out_h, out_w))
 
 
+class _LBH2DTemporalConv(nn.Module):
+    """Bidirectional temporal depthwise+pointwise conv used by LBH-123-AI 2D Conv v1."""
+
+    def __init__(self, channels, kernel_size=5, dtype=None, device=None, operations=comfy.ops.disable_weight_init):
+        super().__init__()
+        self.kernel_size = int(kernel_size)
+        self.norm = operations.GroupNorm(min(32, channels), channels, dtype=dtype, device=device)
+        self.dwconv = operations.Conv3d(
+            channels,
+            channels,
+            (self.kernel_size, 1, 1),
+            padding=(self.kernel_size // 2, 0, 0),
+            groups=channels,
+            dtype=dtype,
+            device=device,
+        )
+        self.pwconv = operations.Conv3d(channels, channels, 1, dtype=dtype, device=device)
+
+    def forward(self, x):
+        batch, channels, frames, height, width = x.shape
+        h = x.transpose(1, 2).reshape(batch * frames, channels, height, width)
+        h = F.silu(self.norm(h)).reshape(batch, frames, channels, height, width).transpose(1, 2)
+        return x + self.pwconv(self.dwconv(h))
+
+
+class LBH2DSpatialLatentUpscaler(nn.Module):
+    """Native loader/runner for LBH-123-AI/Minimax_h3_latent_Upscaler 2D Conv v1 (MIT).
+
+    Uses exact per-channel LATENTS_MEAN/LATENTS_STD normalization, bidirectional k=5
+    temporal Conv1d interleaved every 2 blocks, and exact ±receptive_field temporal
+    chunking (bit-exact with full-clip forward) for low-VRAM 1080p/4K upscaling.
+    """
+
+    def __init__(
+        self,
+        in_channels=24,
+        channels=640,
+        blocks=12,
+        embed_dim=128,
+        num_frequencies=16,
+        tier_dim=32,
+        temporal_kernel=5,
+        temporal_every=2,
+        chunk_size=16,
+        tier=1,
+        dtype=None,
+        device=None,
+        operations=comfy.ops.disable_weight_init,
+    ):
+        super().__init__()
+        self.channels = int(channels)
+        self.temporal_every = int(temporal_every)
+        self.chunk_size = max(1, int(chunk_size))
+        self.tier = int(tier)
+        self.resizer = _H3CausalLatentResizer(
+            in_channels=in_channels,
+            channels=channels,
+            blocks=blocks,
+            embed_dim=embed_dim,
+            num_frequencies=num_frequencies,
+            tier_dim=tier_dim,
+            dtype=dtype,
+            device=device,
+            operations=operations,
+        )
+        self.temporal_blocks = nn.ModuleList(
+            _LBH2DTemporalConv(channels, kernel_size=temporal_kernel, dtype=dtype, device=device, operations=operations)
+            for _ in range(2)
+        )
+        n_calls_in = len(range(0, blocks, self.temporal_every))
+        n_calls_out = len(range(0, blocks, self.temporal_every))
+        self.temporal_rf = (n_calls_in + n_calls_out) * (int(temporal_kernel) // 2)
+        self.is_causal_streaming = True
+        self.has_temporal = False
+        self.has_phase = False
+        self.has_deghost = False
+        self.native_4x = False
+        self.max_t_embed = 1.0
+
+    def memory_required(self, shape, size):
+        eff_t = min(int(size[0]), self.chunk_size + 2 * self.temporal_rf)
+        hw = max(int(shape[-2]) * int(shape[-1]), int(size[-2]) * int(size[-1]))
+        return int(shape[0]) * self.channels * eff_t * hw * 12 + 512 * 1024 * 1024
+
+    def _run_segment(self, x_seg, target_hw):
+        batch, channels, frames, height, width = x_seg.shape
+        embedding = self.resizer.embed(
+            target_hw[0] / height, target_hw[1] / width, self.tier, device=x_seg.device, dtype=x_seg.dtype
+        )
+        embedding = embedding.expand(batch * frames, -1)
+        h = x_seg.transpose(1, 2).reshape(batch * frames, channels, height, width)
+        h = self.resizer.conv_in(h)
+        for idx, block in enumerate(self.resizer.in_blocks):
+            h = block(h, embedding)
+            if idx % self.temporal_every == 0:
+                seq = h.reshape(batch, frames, self.channels, height, width).transpose(1, 2)
+                seq = self.temporal_blocks[0](seq)
+                h = seq.transpose(1, 2).reshape(batch * frames, self.channels, height, width)
+        h = F.interpolate(h, size=target_hw, mode="bilinear", align_corners=False)
+        out_h, out_w = target_hw
+        for idx, block in enumerate(self.resizer.out_blocks):
+            h = block(h, embedding)
+            if idx % self.temporal_every == 0:
+                seq = h.reshape(batch, frames, self.channels, out_h, out_w).transpose(1, 2)
+                seq = self.temporal_blocks[1](seq)
+                h = seq.transpose(1, 2).reshape(batch * frames, self.channels, out_h, out_w)
+        h = self.resizer.conv_out(F.silu(self.resizer.norm_out(h)))
+        return h.reshape(batch, frames, channels, out_h, out_w).transpose(1, 2)
+
+    @torch.inference_mode()
+    def forward(self, x, size):
+        if x.ndim != 5 or x.shape[1] != 24:
+            raise ValueError("LBH-2D-Upscaler expects a MiniMax H3 video latent [B,24,T,H,W].")
+        out_t, out_h, out_w = int(size[0]), int(size[1]), int(size[2])
+        if tuple(x.shape[2:]) == (out_t, out_h, out_w):
+            return x
+        in_dtype = x.dtype
+        weight_dtype = self.resizer.conv_in.weight.dtype
+        x_run = x.float()
+        if out_t != int(x_run.shape[2]):
+            x_run = F.interpolate(x_run, size=(out_t, int(x_run.shape[3]), int(x_run.shape[4])), mode="trilinear", align_corners=False)
+        mean = torch.tensor(LATENTS_MEAN, device=x_run.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
+        std = torch.tensor(LATENTS_STD, device=x_run.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
+        x_norm = ((x_run - mean) / std).to(dtype=weight_dtype)
+        t_len = int(x_norm.shape[2])
+        # Use exact ±temporal_rf halo chunking when T exceeds chunk_size to match full-clip forward bit-for-bit.
+        if t_len <= self.chunk_size:
+            out_norm = self._run_segment(x_norm.contiguous(), (out_h, out_w))
+        else:
+            out_norm = torch.empty(
+                (x_norm.shape[0], x_norm.shape[1], t_len, out_h, out_w),
+                device=x_norm.device,
+                dtype=weight_dtype,
+            )
+            rf = self.temporal_rf
+            for seg_start in range(0, t_len, self.chunk_size):
+                seg_end = min(t_len, seg_start + self.chunk_size)
+                lo = max(0, seg_start - rf)
+                hi = min(t_len, seg_end + rf)
+                seg_out = self._run_segment(x_norm[:, :, lo:hi].contiguous(), (out_h, out_w))
+                keep0 = seg_start - lo
+                out_norm[:, :, seg_start:seg_end] = seg_out[:, :, keep0:keep0 + (seg_end - seg_start)]
+        out = out_norm.float() * std + mean
+        return out.to(dtype=in_dtype)
+
+    @torch.inference_mode()
+    def forward_temporal(
+        self,
+        x,
+        *,
+        target_hw=None,
+        spatial_scale=1.0,
+        ratio=1.0,
+        needs_temporal=False,
+        source_times=None,
+        target_times=None,
+        uniform_first=False,
+        uniform_times=None,
+        target_source_times=None,
+        t_embed_max=None,
+        rf_steps=None,
+        rf_seed=42,
+    ):
+        out_h, out_w = target_hw if target_hw is not None else (int(x.shape[3]), int(x.shape[4]))
+        out_t = len(target_times) if (needs_temporal and target_times is not None) else int(x.shape[2])
+        return self.forward(x, (out_t, out_h, out_w))
+
+
+def _is_causal_2d_checkpoint(path_str: str) -> bool:
+    low = path_str.lower()
+    if "causal" in low:
+        return True
+    cfg_path = Path(path_str).parent / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg_txt = cfg_path.read_text(encoding="utf-8", errors="ignore").lower()
+            if "causal" in cfg_txt and "latentresizer2d" not in cfg_txt:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def load_resizer(checkpoint_path, device=None):
     path_str = str(Path(checkpoint_path).resolve())
     mtime = os.path.getmtime(path_str)
@@ -1013,8 +1205,10 @@ def load_resizer(checkpoint_path, device=None):
 
     sd = _strip_prefix(comfy.utils.load_torch_file(path_str, safe_load=True))
     fast_disk = comfy.storage.state_dict_fast_disk(sd)
-    is_h3_causal = "resizer.conv_in.weight" in sd and "temporal_blocks.0.dwconv.weight" in sd
-    dtype = sd["resizer.conv_in.weight"].dtype if is_h3_causal else sd["conv_in.weight"].dtype
+    is_resizer_2d = "resizer.conv_in.weight" in sd and "temporal_blocks.0.dwconv.weight" in sd
+    is_h3_causal = is_resizer_2d and _is_causal_2d_checkpoint(path_str)
+    is_lbh_2d = is_resizer_2d and not is_h3_causal
+    dtype = sd["resizer.conv_in.weight"].dtype if is_resizer_2d else sd["conv_in.weight"].dtype
     is_taomate = "spatial_residual.depthwise.weight" in sd
     has_temporal = "t_embed.0.weight" in sd
     has_phase = "in_phase_mlp.0.weight" in sd and "out_phase_mlp.0.weight" in sd
@@ -1050,6 +1244,24 @@ def load_resizer(checkpoint_path, device=None):
             embed_dim=int(embed_w.shape[0]),
             num_frequencies=max(1, int(embed_w.shape[1]) // 6),
             history=max(1, int(dw_w.shape[2]) - 1),
+            dtype=dtype,
+            operations=comfy.ops.disable_weight_init,
+        )
+    elif is_lbh_2d:
+        conv_in_w = sd["resizer.conv_in.weight"]
+        embed_w = sd["resizer.embed.linear.0.weight"]
+        dw_w = sd["temporal_blocks.0.dwconv.weight"]
+        embed_in = int(embed_w.shape[1])
+        tier_dim = 32 if embed_in == 96 else max(0, embed_in - 64)
+        num_freq = max(1, (embed_in - tier_dim) // 4)
+        model = LBH2DSpatialLatentUpscaler(
+            in_channels=int(conv_in_w.shape[1]),
+            channels=int(conv_in_w.shape[0]),
+            blocks=len({k.split(".")[2] for k in sd if k.startswith("resizer.in_blocks.") and ".in_layers." in k}),
+            embed_dim=int(embed_w.shape[0]),
+            num_frequencies=num_freq,
+            tier_dim=tier_dim,
+            temporal_kernel=int(dw_w.shape[2]),
             dtype=dtype,
             operations=comfy.ops.disable_weight_init,
         )

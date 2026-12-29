@@ -13,6 +13,8 @@ import folder_paths
 from comfy_api.latest import io
 
 from .helpers import CATEGORY
+from . import probes as _probes
+from . import bypass_lora as _bypass_lora
 
 CACHE_SUBDIR = "h3_latent_cache"
 
@@ -110,6 +112,15 @@ class MiniMaxH3LatentCacheSave(io.ComfyNode):
             meta["nested"] = "0"
             tensors["stream_0"] = z.detach().to(device="cpu", dtype=torch.float16).contiguous()
 
+        vid_stream = tensors.get("stream_0")
+        probe_entry = _probes.get_pass1_probes(video=vid_stream, key=safe)
+        if probe_entry is not None:
+            if probe_entry.get("face_map") is not None:
+                tensors["probe_face"] = probe_entry["face_map"].detach().to(device="cpu", dtype=torch.float16).contiguous()
+            if probe_entry.get("smear_map") is not None:
+                tensors["probe_smear"] = probe_entry["smear_map"].detach().to(device="cpu", dtype=torch.float16).contiguous()
+            meta["has_probes"] = "1"
+
         cdir = _cache_dir()
         fname = f"{safe}.safetensors"
         tmp_path = cdir / f".{fname}.tmp"
@@ -172,12 +183,30 @@ class MiniMaxH3LatentCacheLoad(io.ComfyNode):
             pass
 
         tensors = load_file(str(path), device="cpu")
-        keys = sorted(tensors.keys(), key=lambda k: int(k.split("_")[-1]) if k.startswith("stream_") else 0)
+        keys = sorted(
+            (k for k in tensors.keys() if k.startswith("stream_")),
+            key=lambda k: int(k.split("_")[-1]),
+        )
         streams = [tensors[k].to(dtype=torch.float32) for k in keys]
         if len(streams) >= 2:
             out_z = comfy.nested_tensor.NestedTensor(streams)
         else:
             out_z = streams[0]
+
+        if streams and streams[0].ndim == 5:
+            area = int(streams[0].shape[3]) * int(streams[0].shape[4])
+            if area > 0:
+                _bypass_lora._H3_LAST_PASS1_AREA[0] = area
+
+        probe_face = tensors.get("probe_face")
+        probe_smear = tensors.get("probe_smear")
+        if (probe_face is not None or probe_smear is not None) and streams:
+            fp = _probes.latent_fingerprint(streams[0])
+            _probes.store_pass1_probes(
+                fp or safe,
+                face_map=probe_face,
+                smear_map=probe_smear,
+            )
 
         logging.info("[MiniMaxH3LatentCache] Loaded %s (%d stream(s)) -> skipping Pass 1!", path.name, len(streams))
         return io.NodeOutput({"samples": out_z})

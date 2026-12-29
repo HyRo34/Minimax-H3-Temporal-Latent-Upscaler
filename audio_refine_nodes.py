@@ -52,53 +52,6 @@ def _derive_audio_seed(vid_z, seed):
     return (int.from_bytes(h.digest()[:4], "little") % 2_147_483_000) + 77
 
 
-class MiniMaxH3AudioRefineMask(io.ComfyNode):
-    """Attach a freeze-video / denoise-audio NestedTensor noise_mask to an H3 AV latent."""
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MiniMaxH3AudioRefineMask",
-            display_name="MiniMax H3 Audio Refine Mask",
-            category=CATEGORY,
-            description=(
-                "Locks the video latent stream (mask=0.0) while exposing only the audio stream (mask=1.0) "
-                "for secondary audio-only refinement in the full context of the finished video."
-            ),
-            inputs=[
-                io.Latent.Input("samples"),
-                io.Float.Input(
-                    "audio_denoise_strength",
-                    default=1.0,
-                    min=0.0,
-                    max=1.0,
-                    step=0.05,
-                    tooltip="Audio mask value (1.0 = full audio refinement).",
-                ),
-                io.Int.Input(
-                    "preserve_head_frames",
-                    default=0,
-                    min=0,
-                    max=300,
-                    step=1,
-                    tooltip="Optional pixel-frame count at the clip head whose audio stays locked (e.g. 22 for seamless extensions).",
-                ),
-            ],
-            outputs=[io.Latent.Output(display_name="masked_samples")],
-        )
-
-    @classmethod
-    def execute(cls, samples, audio_denoise_strength=1.0, preserve_head_frames=0) -> io.NodeOutput:
-        mask_nested, _, _ = _build_audio_refine_mask(
-            samples["samples"],
-            audio_denoise_strength=audio_denoise_strength,
-            preserve_head_frames=preserve_head_frames,
-        )
-        out = samples.copy()
-        out["noise_mask"] = mask_nested
-        return io.NodeOutput(out)
-
-
 class MiniMaxH3AudioRefine(io.ComfyNode):
     """All-in-one pure-base AudioRefine pass: freezes Pass-1 video bit-identically and refines audio in video context."""
 

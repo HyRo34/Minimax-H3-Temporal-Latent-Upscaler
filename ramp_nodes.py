@@ -374,10 +374,6 @@ def _kernel_safe(t):
     return t.contiguous() if span > INT32_SPAN else t
 
 
-def _head_chunk(heads, per_head):
-    return max(1, min(heads, CHUNK_BYTES // max(1, per_head)))
-
-
 def _prepare_plan(qx, kx, device, share=False):
     seq_len = qx.shape[0]
     qx_d = qx.to(device=device)
@@ -734,7 +730,9 @@ def _computes_own_attention(attn):
 def _stock_attention(attn):
     forward = type(attn).forward
 
-    def run(h, rope_freqs=None, transformer_options={}):
+    def run(h, rope_freqs=None, transformer_options=None):
+        if transformer_options is None:
+            transformer_options = {}
         if isinstance(h, list):
             h = h.pop()
         return forward(attn, h, rope_freqs=rope_freqs, transformer_options=transformer_options)
@@ -830,6 +828,7 @@ class _H3RampAttention:
 
             return previous(args, {**extra, "original_block": run}) if previous is not None else run(args)
 
+        patch._h3_ramp_wrapper = True
         return patch
 
     def _previous(self, kwargs):
@@ -846,7 +845,7 @@ class _H3RampAttention:
         cache = ctx.setdefault("plans", {})
         uncond = 1 in (transformer_options.get("cond_or_uncond") or ())
         progress = _sampling_progress(transformer_options)
-        key = (id(layout), round(progress, 4), uncond)
+        key = (id(layout), int(seq_len), round(progress, 4), uncond)
         if key in cache:
             return cache[key]
         payload = ctx["payload"]

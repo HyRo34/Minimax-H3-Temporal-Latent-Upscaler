@@ -13,10 +13,19 @@ import comfy.utils
 
 TEMPORAL_MODELS = "h3_temporal_models"
 SPATIAL_MODELS = "latent_upscale_models"
+PROBE_MODELS = "h3_probes"
 CATEGORY = "MiniMax H3/Temporal Upscaler"
 
 folder_paths.folder_names_and_paths.setdefault(TEMPORAL_MODELS, ([], {".safetensors"}))
 folder_paths.add_model_folder_path(TEMPORAL_MODELS, str(Path(folder_paths.models_dir) / TEMPORAL_MODELS))
+folder_paths.folder_names_and_paths.setdefault(PROBE_MODELS, ([], {".safetensors"}))
+folder_paths.add_model_folder_path(PROBE_MODELS, str(Path(folder_paths.models_dir) / PROBE_MODELS))
+
+
+def _probe_options():
+    names = folder_paths.get_filename_list(PROBE_MODELS) if PROBE_MODELS in folder_paths.folder_names_and_paths else []
+    files = [name for name in sorted(names) if name.lower().endswith(".safetensors")]
+    return ["none", *files]
 
 
 def _pick_default_temporal_checkpoint(models):
@@ -80,17 +89,41 @@ def _spatial_checkpoint_options():
     return ["auto", *models, "same_as_temporal"]
 
 
+def _is_within_dirs(target_path, allowed_dirs):
+    """Return True if `target_path` resolves inside at least one directory in `allowed_dirs`."""
+    try:
+        resolved = Path(target_path).resolve()
+    except OSError:
+        return False
+    for base in allowed_dirs:
+        try:
+            if resolved.is_relative_to(Path(base).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def _resolve_folder_file(folder, filename):
     """Resolve a ComfyUI model/LoRA path across Windows/Linux separators and optional subfolders."""
     raw = str(filename or "").strip()
     if not raw or raw == "none":
         raise FileNotFoundError(f"No file selected for '{folder}'.")
+    if "\x00" in raw or ".." in Path(raw.replace("\\", "/")).parts:
+        raise ValueError(f"Unsafe path rejected for '{folder}': {raw!r}")
+    allowed_dirs = folder_paths.get_folder_paths(folder) if folder in folder_paths.folder_names_and_paths else []
+
+    def _accept(candidate):
+        if not candidate:
+            return False
+        return (not allowed_dirs) or _is_within_dirs(candidate, allowed_dirs)
+
     path = folder_paths.get_full_path(folder, raw)
-    if path:
+    if _accept(path):
         return path
     norm_os = raw.replace("\\", os.sep).replace("/", os.sep)
     path = folder_paths.get_full_path(folder, norm_os)
-    if path:
+    if _accept(path):
         return path
     target_norm = raw.replace("\\", "/").lower()
     target_base = target_norm.rsplit("/", 1)[-1]
@@ -98,17 +131,20 @@ def _resolve_folder_file(folder, filename):
     for cand in candidates:
         if cand.replace("\\", "/").lower() == target_norm:
             found = folder_paths.get_full_path(folder, cand)
-            if found:
+            if _accept(found):
                 return found
     base_matches = [cand for cand in candidates if cand.replace("\\", "/").rsplit("/", 1)[-1].lower() == target_base]
     if base_matches:
         found = folder_paths.get_full_path(folder, base_matches[0])
-        if found:
+        if _accept(found):
             return found
-    return folder_paths.get_full_path_or_raise(folder, norm_os)
+    resolved = folder_paths.get_full_path_or_raise(folder, norm_os)
+    if not _accept(resolved):
+        raise ValueError(f"Resolved path escapes '{folder}' directory: {raw!r}")
+    return resolved
 
 
-def _resolve_spatial_checkpoint(selection):
+def _resolve_spatial_checkpoint(selection, spatial_scale=1.0):
     """Resolve a dedicated H3 spatial upscaler path, or (None, None) to use the temporal checkpoint."""
     choice = (selection or "auto").strip()
     if choice == "same_as_temporal":
@@ -116,12 +152,16 @@ def _resolve_spatial_checkpoint(selection):
     if choice != "auto":
         return _resolve_folder_file(SPATIAL_MODELS, choice), choice
 
+    high_scale = float(spatial_scale or 1.0) > 2.05
+
     def _rank(name):
         low = name.lower()
         if "causal" in low and ("h3" in low or "upsampl" in low or "upscal" in low):
-            score = 7
+            score = 9
         elif "taomate" in low and ("upscal" in low or "refvsr" in low):
-            score = 6
+            score = 8 if high_scale else 7
+        elif ("2d_conv" in low or ("2d" in low and "upscal" in low)) and ("h3" in low or "minimax" in low):
+            score = 7 if high_scale else 6
         elif "minimax" in low and "h3" in low:
             score = 4
         elif "h3" in low or "minimax" in low:

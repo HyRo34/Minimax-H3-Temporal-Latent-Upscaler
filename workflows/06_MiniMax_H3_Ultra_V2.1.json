@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 98,
-  "last_link_id": 119,
+  "last_node_id": 102,
+  "last_link_id": 123,
   "nodes": [
     {
       "id": 1,
@@ -558,6 +558,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -576,7 +584,7 @@
       "widgets_values": [
         "none",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)",
+        "pass1_and_pass2",
         "none",
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
@@ -587,7 +595,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         true,
-        0.85
+        0.85,
+        0.42
       ],
       "color": "#232",
       "bgcolor": "#353"
@@ -613,7 +622,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + H3-Causal HD\n- **Text Encoder Looping (`TEL` ON by default, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`, `+3\u20135s` TE, `0%` DiT overhead) with persistent **Vision Cache** across 8 GB reloads. Dramatically improves multi-beat motion & audio clarity with zero over-baking.\n- **Pass 1 (`piflow_4step`, `~1.2\u20131.5 min` warm 5s `480p`)**: Official 4-step `Pi-H3 1.5` (`euler`, `shift 12/3`, `exclude_audio=False`). Preserves skin pores, freckles, crisp 2D ink, and `<Picture>` Ref2V identity.\n- **Optional RAMP Ref Attention (Node 91, OFF by default)**: Expand & enable for 360\u00b0 panoramas or multi-ref control (`dense_ck_key_bias` via `comfy-kitchen`, ~0s slowdown vs stock!). Keep `<Pic 1>` character at `1.0`, dial down over-constraining `<Pic 2>` room/360\u00b0 refs to `0.25 -> 0.15` + `ref_bg_suppress=0.50`.\n- **Pass 2 V3 De-Smear (`~0.4\u20130.7 min`)**: `auto_adaptive_4x` + `distilled_1step_desmear` clears fast-motion 4\u00d7 VAE smear and auto-skips calm clips in `0` steps.\n- **Pass 3 Generative HD (`~2.7\u20133.5 min` total)**: `H3-Causal-Upsampler` (`auto` prefers H3-Causal > TaoMate > LBH) `1.6\u00d7` (`1344\u00d7768`) + HD Ref2V re-encoding + `turbo_1step_hd` (`[0.72, 0.0]`).\n- **Anti-Overbake Pass-3 Upgrade (Optional)**: In Node 81, set `passes_1 = pass1_and_pass2` and load `Silver DARE-TIES v3.1 @ 0.85` (or `LightX2V-8s @ 0.75`) in `lora_2` (`pass3_only`) for zero bokeh crunch / speckles at 200% zoom.\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
+        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`two_phase_piflow_5step` (2 pure Base `DopeRef` layout steps \u2192 3 native `Pi-H3 1.5` finish steps, `split_sigma=0.965`, zero overbake)) & Pass 2 (`auto_adaptive_4x`)**: 5-step Two-Phase `Base -> Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]` uniform) + `Temporal Hourglass` (`temporal_phase_pure` + Face/Smear probes, `0` graph breaks). `Pass 3 FreSca/Spatial Sigma` defaults `OFF` (isolated 12-run 2x A/B proved `low_scale=0.50` + `0.538` BG drop softened close-up faces & armor; flip ON with `low=1.0, high=1.0, bg=1.0, t_stab=0.25` only if a locked-camera anime/text shot needs extra temporal calm).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` (`Block-28 -> YuNet` ~3\u00d7 tight zoom) + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<200px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -868,166 +877,35 @@
     },
     {
       "id": 80,
-      "type": "VHS_LoadVideo",
+      "type": "LoadVideo",
       "pos": [
         540,
         1165
       ],
       "size": [
         310,
-        270
+        140
       ],
       "flags": {},
-      "order": 14,
+      "order": 100,
       "mode": 4,
-      "inputs": [
-        {
-          "localized_name": "meta_batch",
-          "name": "meta_batch",
-          "shape": 7,
-          "type": "VHS_BatchManager",
-          "link": null
-        },
-        {
-          "localized_name": "vae",
-          "name": "vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": null
-        },
-        {
-          "localized_name": "video",
-          "name": "video",
-          "type": "COMBO",
-          "widget": {
-            "name": "video"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "force_rate",
-          "name": "force_rate",
-          "type": "FLOAT",
-          "widget": {
-            "name": "force_rate"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "custom_width",
-          "name": "custom_width",
-          "type": "INT",
-          "widget": {
-            "name": "custom_width"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "custom_height",
-          "name": "custom_height",
-          "type": "INT",
-          "widget": {
-            "name": "custom_height"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "frame_load_cap",
-          "name": "frame_load_cap",
-          "type": "INT",
-          "widget": {
-            "name": "frame_load_cap"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "skip_first_frames",
-          "name": "skip_first_frames",
-          "type": "INT",
-          "widget": {
-            "name": "skip_first_frames"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "select_every_nth",
-          "name": "select_every_nth",
-          "type": "INT",
-          "widget": {
-            "name": "select_every_nth"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "format",
-          "name": "format",
-          "type": "COMBO",
-          "widget": {
-            "name": "format"
-          },
-          "link": null,
-          "shape": 7
-        }
-      ],
+      "inputs": [],
       "outputs": [
         {
-          "localized_name": "IMAGE",
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "VIDEO",
+          "type": "VIDEO",
           "links": [
-            24
+            123
           ]
-        },
-        {
-          "localized_name": "frame_count",
-          "name": "frame_count",
-          "type": "INT",
-          "links": []
-        },
-        {
-          "localized_name": "audio",
-          "name": "audio",
-          "type": "AUDIO",
-          "links": [
-            25
-          ]
-        },
-        {
-          "localized_name": "video_info",
-          "name": "video_info",
-          "type": "VHS_VIDEOINFO",
-          "links": []
         }
       ],
-      "title": "Ref Video (<Video 1> \u00b7 480p)",
+      "title": "Ref Video (<Video 1> \u00b7 Native LoadVideo)",
       "properties": {
-        "Node name for S&R": "VHS_LoadVideo"
+        "Node name for S&R": "LoadVideo"
       },
-      "widgets_values": {
-        "video": "",
-        "force_rate": 24,
-        "custom_width": 832,
-        "custom_height": 480,
-        "frame_load_cap": 124,
-        "skip_first_frames": 0,
-        "select_every_nth": 1,
-        "format": "None",
-        "videopreview": {
-          "hidden": true,
-          "paused": false,
-          "params": {
-            "filename": "character_swap_00015_.mp4",
-            "type": "input",
-            "format": "video/mp4",
-            "force_rate": 24,
-            "custom_width": 832,
-            "custom_height": 480,
-            "frame_load_cap": 124,
-            "skip_first_frames": 0,
-            "select_every_nth": 1
-          }
-        }
-      }
+      "widgets_values": [
+        ""
+      ]
     },
     {
       "id": 16,
@@ -1138,7 +1016,7 @@
     },
     {
       "id": 14,
-      "type": "VAELoader",
+      "type": "MiniMaxH3CrispVAELoader",
       "pos": [
         940,
         275
@@ -1175,13 +1053,12 @@
           ]
         }
       ],
-      "title": "Video VAE (Sol-H3 INT8)",
+      "title": "Video VAE (CrispVAE All-in-One INT8)",
       "properties": {
-        "Node name for S&R": "VAELoader",
-        "cnr_id": "comfy-core"
+        "Node name for S&R": "MiniMaxH3CrispVAELoader"
       },
       "widgets_values": [
-        "minimax_h3_sol_vae_int8_convrot.safetensors"
+        "minimax_h3_crispvae_enc_int8_convrot.safetensors"
       ]
     },
     {
@@ -1551,6 +1428,14 @@
             "name": "split_sigma"
           },
           "link": null
+        },
+        {
+          "name": "pass3_split_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "pass3_split_sigma"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1562,16 +1447,16 @@
           ]
         }
       ],
-      "title": "INTERNAL AUTO \u2014 Engine LoRA (Pi-H3 1.5 4-Step @ 1.0)",
+      "title": "INTERNAL AUTO \u2014 Engine LoRA (Two-Phase Base->Pi-H3 1.5 + Silver P3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
       "widgets_values": [
         "minimax_h3\\minimax_pi_h3_1_5_4step_fl2va_pruned_rank_64_fp16.safetensors",
         1.0,
-        "all_passes (Pass 1 + 2 + 3)",
-        "none",
-        1.0,
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)",
+        "minimax_h3\\minimax_h3_fl2v_turbo_silver_dareties_comfy_full_v3.1_frobenius.safetensors",
+        0.85,
         "pass3_only",
         "none",
         1.0,
@@ -1580,7 +1465,8 @@
         1.0,
         "all_passes (Pass 1 + 2 + 3)",
         false,
-        0.85
+        0.965,
+        0.42
       ],
       "color": "#333",
       "bgcolor": "#222"
@@ -2220,12 +2106,12 @@
           ]
         }
       ],
-      "title": "Pass 1 Schedule (piflow_4step \u00b7 piflow_5step Max)",
+      "title": "Pass 1 Schedule (two_phase_piflow_5step \u00b7 2 Base + 3 Pi-H3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "piflow_4step",
+        "two_phase_piflow_5step",
         12,
         1.0,
         false
@@ -2591,7 +2477,8 @@
         "auto",
         0.0,
         "",
-        "auto"
+        "auto",
+        "off"
       ],
       "title": "Pass 2 \u2014 Adaptive 4x De-Smear (Zero Ghosting)"
     },
@@ -3410,7 +3297,8 @@
         "auto",
         0.0,
         "",
-        "auto"
+        "auto",
+        "off"
       ],
       "title": "Pass 3 \u2014 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
     },
@@ -3488,12 +3376,12 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (turbo_1step_hd \u00b7 or turbo_2step_hd Max)",
+      "title": "Pass 3 Schedule (turbo_1step_hd_hero \u00b7 Clean 0.64)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
       "widgets_values": [
-        "turbo_1step_hd",
+        "turbo_1step_hd_hero",
         12,
         0.42,
         false
@@ -3760,7 +3648,7 @@
         true,
         0.0
       ],
-      "title": "Temporal VAE Decode (Sol-H3)"
+      "title": "Temporal VAE Decode (CrispVAE)"
     },
     {
       "id": 42,
@@ -4082,12 +3970,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            34,
-            35,
-            46,
-            48,
-            74,
-            76
+            120
           ]
         }
       ],
@@ -4329,7 +4212,10 @@
           "name": "preserve_head_frames",
           "type": "INT",
           "shape": 7,
-          "link": 109
+          "link": 109,
+          "widget": {
+            "name": "preserve_head_frames"
+          }
         }
       ],
       "outputs": [
@@ -4358,6 +4244,8 @@
         "euler",
         "beta",
         0,
+        "fixed",
+        0,
         true
       ]
     },
@@ -4384,7 +4272,10 @@
         {
           "name": "overlap_frames",
           "type": "INT",
-          "link": 112
+          "link": 112,
+          "widget": {
+            "name": "overlap_frames"
+          }
         },
         {
           "name": "new_audio",
@@ -4431,6 +4322,7 @@
         "Node name for S&R": "MiniMaxH3SeamlessExtendStitch"
       },
       "widgets_values": [
+        0,
         "full_stitched_clip",
         true,
         4,
@@ -4482,8 +4374,300 @@
         0.18,
         0.55,
         0.0,
-        0
+        0,
+        "fixed"
       ]
+    },
+    {
+      "id": 99,
+      "type": "MiniMaxH3TemporalHourglass",
+      "pos": [
+        940,
+        1210
+      ],
+      "size": [
+        390,
+        34
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 120
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            34,
+            35,
+            46,
+            48,
+            121
+          ]
+        }
+      ],
+      "title": "Temporal Hourglass (temporal_phase_pure + Face/Smear Probes)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3TemporalHourglass"
+      },
+      "widgets_values": [
+        "temporal_phase_pure",
+        "auto_pass2_and_3",
+        4,
+        20,
+        35.0,
+        15.0,
+        10.0,
+        2,
+        true,
+        0.9,
+        "h3_face_block28_v1.safetensors",
+        "h3_smear_block28_v1.safetensors",
+        0,
+        1.0,
+        0.0
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 100,
+      "type": "MiniMaxH3Pass3FreqAnchor",
+      "pos": [
+        2340,
+        865
+      ],
+      "size": [
+        370,
+        250
+      ],
+      "flags": {},
+      "order": 43,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 121
+        },
+        {
+          "localized_name": "mode",
+          "name": "mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "low_scale",
+          "name": "low_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "low_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "high_scale",
+          "name": "high_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "high_scale"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cutoff",
+          "name": "cutoff",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cutoff"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "butterworth_order",
+          "name": "butterworth_order",
+          "shape": 7,
+          "type": "INT",
+          "widget": {
+            "name": "butterworth_order"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "preserve_norm",
+          "name": "preserve_norm",
+          "shape": 7,
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "preserve_norm"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "min_sigma",
+          "name": "min_sigma",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "min_sigma"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "temporal_stab",
+          "name": "temporal_stab",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "temporal_stab"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "bg_sigma_scale",
+          "name": "bg_sigma_scale",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "bg_sigma_scale"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MODEL",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            122
+          ]
+        }
+      ],
+      "title": "OPTIONAL \u2014 Pass 3 Temporal Stab / FreSca (OFF \u00b7 Clean 0.64 Default)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
+      },
+      "widgets_values": [
+        "off",
+        1.0,
+        1.0,
+        0.25,
+        2,
+        true,
+        0.2,
+        0.25,
+        1.0
+      ],
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 101,
+      "type": "MiniMaxH3Pass3Optimizer",
+      "pos": [
+        2340,
+        1170
+      ],
+      "size": [
+        420,
+        210
+      ],
+      "flags": {},
+      "order": 106,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 122
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            74,
+            76
+          ]
+        }
+      ],
+      "title": "Pass 3 Optimizer (Streamed 1.28x + YaRN RoPE + AttnTemp)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3Pass3Optimizer"
+      },
+      "widgets_values": [
+        true,
+        1.28,
+        0.0,
+        0.0,
+        8,
+        0.0,
+        38
+      ]
+    },
+    {
+      "id": 102,
+      "type": "GetVideoComponents",
+      "pos": [
+        540,
+        1325
+      ],
+      "size": [
+        310,
+        100
+      ],
+      "flags": {},
+      "order": 107,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 123
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            24
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            25
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": []
+        }
+      ],
+      "title": "INTERNAL \u2014 Ref Video Components (Native)",
+      "properties": {
+        "Node name for S&R": "GetVideoComponents"
+      },
+      "widgets_values": []
     }
   ],
   "links": [
@@ -4673,7 +4857,7 @@
     ],
     [
       24,
-      80,
+      102,
       0,
       19,
       13,
@@ -4681,8 +4865,8 @@
     ],
     [
       25,
-      80,
-      2,
+      102,
+      1,
       19,
       16,
       "AUDIO"
@@ -4753,7 +4937,7 @@
     ],
     [
       34,
-      91,
+      99,
       0,
       33,
       0,
@@ -4761,7 +4945,7 @@
     ],
     [
       35,
-      91,
+      99,
       0,
       28,
       0,
@@ -4833,7 +5017,7 @@
     ],
     [
       46,
-      91,
+      99,
       0,
       37,
       0,
@@ -4849,7 +5033,7 @@
     ],
     [
       48,
-      91,
+      99,
       0,
       38,
       0,
@@ -5049,7 +5233,7 @@
     ],
     [
       74,
-      91,
+      101,
       0,
       49,
       0,
@@ -5065,7 +5249,7 @@
     ],
     [
       76,
-      91,
+      101,
       0,
       50,
       0,
@@ -5382,6 +5566,38 @@
       44,
       0,
       "IMAGE"
+    ],
+    [
+      120,
+      91,
+      0,
+      99,
+      0,
+      "MODEL"
+    ],
+    [
+      121,
+      99,
+      0,
+      100,
+      0,
+      "MODEL"
+    ],
+    [
+      122,
+      100,
+      0,
+      101,
+      0,
+      "MODEL"
+    ],
+    [
+      123,
+      80,
+      0,
+      102,
+      0,
+      "VIDEO"
     ]
   ],
   "groups": [
@@ -5470,7 +5686,7 @@
         920,
         15,
         430,
-        1200
+        1255
       ],
       "color": "#5a4b6e",
       "font_size": 24,
@@ -5478,7 +5694,7 @@
     },
     {
       "id": 8,
-      "title": "PASS 1 \u00b7 4-STEP PI-H3 1.5 (480p \u00b7 FLOWMATCH EULER)",
+      "title": "PASS 1 \u00b7 5-STEP TWO-PHASE (2 BASE DOPEREF \u2192 3 PI-H3 1.5 \u00b7 480p)",
       "bounding": [
         1400,
         15,
@@ -5504,12 +5720,12 @@
     },
     {
       "id": 10,
-      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / TAOMATE + NATURAL HD REFINE (768p)",
+      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / LBH 2D + FRESCA HD REFINE (768p / 1080p)",
       "bounding": [
         2320,
         15,
         410,
-        840
+        1385
       ],
       "color": "#7a4444",
       "font_size": 24,

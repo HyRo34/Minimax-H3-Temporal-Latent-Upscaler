@@ -1,5 +1,4 @@
 """Multi-Bypass LoRA stacking engine, pass-context tracking, and MiniMaxH3MultiBypassLoRA node."""
-import copy
 import logging
 import math
 from pathlib import Path
@@ -25,7 +24,7 @@ _H3_ACTIVE_PASS_CONTEXT = []
 _H3_LAST_PASS1_AREA = [0]
 _H3_CURRENT_STEP_SIGMA = [1.0]
 _H3_STEP_GATED_ACTIVE = [False]
-_STEP_GATED_MODES = {"p1_gt", "p1_le", "after_p1_layout"}
+_STEP_GATED_MODES = {"p1_gt", "p1_le", "p1_le_and_p2", "after_p1_layout", "p3_gt", "p3_le"}
 _TWO_PHASE_RAMP_HALF_WIDTH = 0.0
 
 
@@ -66,10 +65,13 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
         if not isinstance(cond_list, (list, tuple)):
             continue
         for item in cond_list:
-            refs = item.get("minimax_refs") if isinstance(item, dict) else None
-            if not refs:
+            if not isinstance(item, dict):
                 continue
-            for r in refs:
+            model_conds = item.get("model_conds") if isinstance(item.get("model_conds"), dict) else {}
+            payload_obj = model_conds.get("minimax_payload")
+            payload = getattr(payload_obj, "cond", None) if payload_obj is not None else None
+            refs = item.get("minimax_refs") or (payload.get("refs") if isinstance(payload, dict) else None)
+            for r in (refs or ()):
                 rid = id(r)
                 if rid in seen_ids:
                     continue
@@ -89,6 +91,22 @@ def _estimate_h3_tokens(latent_image, latent_shapes, conds):
                 elif r.get("kind") == "image" and r.get("latent_h"):
                     full_n = ((int(r["latent_h"]) + 1) // 2) * ((int(r["latent_w"]) + 1) // 2)
                     static_ref_tokens += km_count if km_count is not None else full_n
+            kfs = item.get("minimax_keyframes") or (payload.get("keyframes") if isinstance(payload, dict) else None)
+            for kf in (kfs or ()):
+                if not isinstance(kf, dict):
+                    continue
+                kid = id(kf)
+                if kid in seen_ids:
+                    continue
+                seen_ids.add(kid)
+                klat = kf.get("latent")
+                if torch.is_tensor(klat) and klat.ndim == 5:
+                    kt, kh, kw = int(klat.shape[2]), int(klat.shape[3]), int(klat.shape[4])
+                    k_per_t = max(1, ((kh + 1) // 2) * ((kw + 1) // 2))
+                    if kt >= max(5, t // 2):
+                        synced_ref_tok_per_t += k_per_t
+                    else:
+                        static_ref_tokens += kt * k_per_t
     return t, h, w, vid_tokens, static_ref_tokens, synced_ref_tok_per_t
 
 
@@ -118,6 +136,19 @@ def _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continu
     if is_p1_continuation and not is_upscaled:
         return 1
     return 3 if (is_upscaled or synced_ref_per_t > 0) else 2
+
+
+def _get_forced_pass_id(conds):
+    for cond_list in (conds or {}).values():
+        if not isinstance(cond_list, (list, tuple)):
+            continue
+        for item in cond_list:
+            if isinstance(item, dict) and item.get("_h3_force_pass_id") is not None:
+                try:
+                    return int(item["_h3_force_pass_id"])
+                except (TypeError, ValueError):
+                    pass
+    return None
 
 
 def _estimate_active_bypass_lora_gb(model_patcher, pass_id, start_sigma):
@@ -168,7 +199,10 @@ def _h3_bypass_gate_wrapper(sample_fn, *args, **kwargs):
     noise_in = kwargs.get("noise", args[0] if len(args) > 0 else None)
     mask_in = kwargs.get("denoise_mask", args[4] if len(args) > 4 else None)
     is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
-    pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
+    forced_pid = _get_forced_pass_id(getattr(guider, "conds", None) if guider is not None else None)
+    pass_id = forced_pid if forced_pid is not None else _infer_h3_pass_id(
+        start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont
+    )
     hooks = None
     force_disable = False
     if guider is not None and getattr(guider, "model_patcher", None) is not None:
@@ -221,6 +255,10 @@ def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
         return pass_id in (2, 3)
     if gate_mode in ("p1_gt", "p1_le"):
         return pass_id == 1
+    if gate_mode == "p1_le_and_p2":
+        return pass_id in (1, 2)
+    if gate_mode in ("p3_gt", "p3_le"):
+        return pass_id == 3
     if gate_mode == "after_p1_layout":
         return True
     if gate_mode == "gt":
@@ -231,11 +269,26 @@ def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
 
 
 def _step_gate_weight(gate_mode, split_sigma, pass_id, step_sigma, ramp_hw=_TWO_PHASE_RAMP_HALF_WIDTH):
-    """Return smooth cosine blend weight in [0.0, 1.0] for Two-Phase Pass-1 sigma-band LoRAs."""
+    """Return smooth cosine blend weight in [0.0, 1.0] for Pass-1 / Pass-3 sigma-band LoRAs."""
     if gate_mode not in _STEP_GATED_MODES:
         return 1.0
     if gate_mode == "after_p1_layout" and pass_id != 1:
         return 1.0
+    if gate_mode == "p1_le_and_p2" and pass_id == 2:
+        return 1.0
+    if gate_mode in ("p3_gt", "p3_le"):
+        if pass_id != 3:
+            return 0.0
+        hi = float(split_sigma) + float(ramp_hw)
+        lo = float(split_sigma) - float(ramp_hw)
+        if step_sigma >= hi:
+            ramp_in = 0.0
+        elif step_sigma <= lo:
+            ramp_in = 1.0
+        else:
+            u = (hi - step_sigma) / max(1e-6, hi - lo)
+            ramp_in = 0.5 * (1.0 - math.cos(math.pi * u))
+        return (1.0 - ramp_in) if gate_mode == "p3_gt" else ramp_in
     if pass_id != 1:
         return 0.0
     hi = float(split_sigma) + float(ramp_hw)
@@ -718,7 +771,10 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_and_pass3",
         "pass1_layout_only (sigma > split)",
         "pass1_finish_only (sigma <= split)",
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)",
         "after_pass1_layout (P1 finish + P2 + P3)",
+        "pass3_high_sigma (sigma > p3_split)",
+        "pass3_low_sigma (sigma <= p3_split)",
     ]
 
     _SCOPE_TO_GATE = {
@@ -730,7 +786,10 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         "pass2_and_pass3": "p23",
         "pass1_layout_only (sigma > split)": "p1_gt",
         "pass1_finish_only (sigma <= split)": "p1_le",
+        "pass1_finish_and_pass2 (P1 sigma <= split + P2)": "p1_le_and_p2",
         "after_pass1_layout (P1 finish + P2 + P3)": "after_p1_layout",
+        "pass3_high_sigma (sigma > p3_split)": "p3_gt",
+        "pass3_low_sigma (sigma <= p3_split)": "p3_le",
     }
 
     @classmethod
@@ -774,6 +833,15 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
                     optional=True,
                     tooltip="Sigma boundary for Two-Phase Pass-1 scopes (pass1_layout_only runs when sigma > split_sigma; pass1_finish_only & after_pass1_layout engage when sigma <= split_sigma).",
                 ),
+                io.Float.Input(
+                    "pass3_split_sigma",
+                    default=0.42,
+                    min=0.15,
+                    max=0.85,
+                    step=0.01,
+                    optional=True,
+                    tooltip="Sigma boundary for 2-step Pass-3 Native/Refiner Graft scopes (pass3_high_sigma runs on Step 1 when sigma > pass3_split_sigma; pass3_low_sigma engages on Step 2 when sigma <= pass3_split_sigma).",
+                ),
             ],
             outputs=[
                 io.Model.Output(display_name="MODEL"),
@@ -798,6 +866,7 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
         passes_4="all_passes (Pass 1 + 2 + 3)",
         exclude_audio=True,
         split_sigma=0.85,
+        pass3_split_sigma=0.42,
     ):
         _install_fast_bypass_lora_patch()
         slots = [
@@ -828,7 +897,8 @@ class MiniMaxH3MultiBypassLoRA(io.ComfyNode):
                         filtered[mod_key] = adapter
                 loaded = filtered
             gate_mode = cls._SCOPE_TO_GATE.get(scope, None)
-            specs.append((loaded, st, gate_mode, float(split_sigma)))
+            eff_split = float(pass3_split_sigma) if gate_mode in ("p3_gt", "p3_le") else float(split_sigma)
+            specs.append((loaded, st, gate_mode, eff_split))
         out_model, matched = _append_bypass_lora_stack(model, specs)
         audio_note = f", excluded {excluded_audio_keys} audio weights" if excluded_audio_keys else ""
         logging.info(

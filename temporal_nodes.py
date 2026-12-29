@@ -16,7 +16,6 @@ from comfy_api.latest import io
 from . import timeline as _timeline
 from .helpers import (
     CATEGORY,
-    SPATIAL_MODELS,
     TEMPORAL_MODELS,
     _audio,
     _estimate_pass2_tokens,
@@ -33,12 +32,15 @@ from .helpers import (
 from .motion import (
     _apply_block_mask,
     _auto_adaptive_block_dilations,
+    _auto_block_metrics,
     _auto_motion_windows,
     _block_holds,
     _block_initialize,
     _parse_manual_ranges,
     _parse_rf_steps,
+    compute_spatial_motion_grid,
 )
+from . import probes as _probes
 
 
 class MiniMaxH3TemporalUpscaler(io.ComfyNode):
@@ -165,6 +167,18 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     optional=True,
                     tooltip="Rectified-flow refinement steps for V3-B RF checkpoints ('auto' uses checkpoint metadata; ignored on deterministic stock/V1/V2/V3-A checkpoints).",
                 ),
+                io.Combo.Input(
+                    "spatial_motion_mask",
+                    options=["off", "soft_lock", "hard_lock"],
+                    default="off",
+                    optional=True,
+                    tooltip=(
+                        "Optional per-cell 3D repaint mask M(t,h,w) inside dilated Pass-2 bursts: "
+                        "'off' repaints full dilated frames; 'soft_lock'/'hard_lock' lock static background cells "
+                        "(0.15/0.0) while repainting moving foreground + disocclusion halo + faces at 1.0 "
+                        "(auto-disabled on camera pans). Pairs with MiniMaxH3TemporalHourglass Frozen-Context compression."
+                    ),
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="samples"),
@@ -261,13 +275,20 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
     def execute(cls, samples, conditioning, checkpoint, motion_mode="auto_adaptive_4x (1x/2x/3x/4x)",
                 spatial_scale=1.0, spatial_checkpoint="auto", manual_ranges="", four_x_method="auto",
                 latent_sharpen=0.0, vae=None, first_frame=None, last_frame=None,
-                guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto"):
+                guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto",
+                spatial_motion_mask="off"):
         parsed_rf_steps = _parse_rf_steps(rf_steps)
         video = _video(samples)
         src_audio = _audio(samples)
         world_len = (video.shape[2] - 2) // 5 * 17 + 5
         block_count = (video.shape[2] - 2) // 5 + 1
         extra = (manual_ranges or "").strip()
+        p1_probes = _probes.get_pass1_probes(video=video)
+        face_map_p1 = p1_probes.get("face_map") if p1_probes is not None else None
+        smear_map_p1 = p1_probes.get("smear_map") if p1_probes is not None else None
+        upstream_meta = _probes.get_temporal_metadata(video=video, t_steps=int(video.shape[2]))
+        global_means = None
+        spatial_diff_map = compute_spatial_motion_grid(video)
 
         detector_note = None
         block_dilations = None
@@ -315,13 +336,16 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         high_thresh = float(parts[1])
                 except ValueError as err:
                     raise ValueError("Threshold overrides must be numbers like '0.45,0.65,0.82'.") from err
-            block_dilations, windows, block_scores, gates = _auto_adaptive_block_dilations(
+            block_dilations, windows, block_scores, gates, global_means = _auto_adaptive_block_dilations(
                 video,
                 low_thresh=low_thresh,
                 mid_thresh=mid_thresh,
                 high_thresh=high_thresh,
                 max_dilation=max_dil,
                 max_avg_dilation=max_avg_dil,
+                face_map=face_map_p1,
+                smear_map=smear_map_p1,
+                return_details=True,
             )
             dilation = max(block_dilations) if block_dilations else 1
             if max_dil >= 4:
@@ -342,7 +366,9 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     abs_thresh = float(extra)
                 except ValueError as err:
                     raise ValueError("auto_2x/3x/4x threshold override must be a float such as '0.45'.") from err
-            windows, block_scores, gate = _auto_motion_windows(video, abs_thresh=abs_thresh)
+            windows, block_scores, gate = _auto_motion_windows(
+                video, abs_thresh=abs_thresh, face_map=face_map_p1, smear_map=smear_map_p1
+            )
             detector_note = (
                 f"Auto detector (gate={gate}, scores={block_scores}): "
                 + (f"selected {windows}." if windows else "no high-motion blocks detected (1x passthrough).")
@@ -376,13 +402,20 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             holds = _block_holds(world_len, windows, dilation) if dilation > 1 else [1] * world_len
             block_dilations = [holds[min(block_idx * 17, world_len - 1)] for block_idx in range(block_count)]
 
+        if global_means is None:
+            _, _, _, global_means = _auto_block_metrics(video, face_map=face_map_p1, smear_map=smear_map_p1)
+
         needs_temporal = any(h > 1 for h in holds)
         spatial_scale = float(spatial_scale or 1.0)
         target_hw = _target_latent_hw(video, spatial_scale)
         if target_hw == (int(video.shape[-2]), int(video.shape[-1])):
             target_hw = None
         needs_spatial = spatial_scale > 1.0 and target_hw is not None
-        spatial_path, spatial_name = _resolve_spatial_checkpoint(spatial_checkpoint) if needs_spatial else (None, None)
+        spatial_path, spatial_name = (
+            _resolve_spatial_checkpoint(spatial_checkpoint, spatial_scale=spatial_scale)
+            if needs_spatial
+            else (None, None)
+        )
 
         # Fast-path 1x calm passthrough -> Pass 2 auto-skips in 0 steps
         if not needs_temporal and not needs_spatial:
@@ -470,8 +503,8 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 report += f"\n{spatial_note}"
 
         if use_decoupled_spatial:
-            shared_resizer = load_resizer(spatial_path, device)
             exp_vid, exp_aud = output["samples"].unbind()
+            shared_resizer = load_resizer(spatial_path, device)
             upscaled_vid = expand_video(
                 exp_vid, exp_vid.shape[2], 1.0, spatial_path, device, _timeline,
                 spatial_scale=spatial_scale, target_hw=target_hw, loaded=shared_resizer,
@@ -481,9 +514,19 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             spatial_note = f"Decoupled {spatial_scale:g}x spatial ({target_hw[1]*16}x{target_hw[0]*16}) via {spatial_name}."
             report += f"\n{spatial_note}"
 
-        _apply_block_mask(base_video, output, holds, spatial_scale=spatial_scale if needs_spatial else 1.0)
+        _apply_block_mask(
+            base_video,
+            output,
+            holds,
+            spatial_scale=spatial_scale if needs_spatial else 1.0,
+            spatial_motion_mask=spatial_motion_mask,
+            diff_map=spatial_diff_map,
+            global_means=global_means,
+            face_map=face_map_p1,
+            smear_map=smear_map_p1,
+        )
         video_mask, _ = output["noise_mask"].unbind()
-        full_tokens = int((video_mask[0, 0, :, 0, 0] >= 0.999).sum().item())
+        full_tokens = int((video_mask.amax(dim=(0, 1, 3, 4)) > 1e-6).sum().item())
         report = "\n".join(line for line in report.splitlines() if not line.startswith(("copied verbatim", "inserted (mask")))
         report += f"\nPass-2 repaint mask: {full_tokens} of {video_mask.shape[2]} video tokens active."
         if detector_note:
@@ -677,6 +720,45 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             out_vid = _latent_norm_preserving_unsharp(out_vid, strength=float(latent_sharpen))
             output["samples"] = NestedTensor((out_vid, out_aud))
             report += f"\nLatent unsharp: strength={float(latent_sharpen):.2f} (norm-preserving)."
+
+        out_fp = _probes.latent_fingerprint(out_vid)
+        if motion_mode == "off (spatial only)" and upstream_meta is not None and int(upstream_meta["t_dil"]) == int(out_vid.shape[2]):
+            _probes.store_temporal_metadata(
+                out_fp,
+                block_dilations=upstream_meta["block_dilations"],
+                holds=upstream_meta["holds"],
+                diff_map=upstream_meta.get("diff_map"),
+                global_means=upstream_meta["global_means"],
+                pan_flags=upstream_meta["pan_flags"],
+                t_base=upstream_meta["t_base"],
+                t_dil=int(out_vid.shape[2]),
+                rows=max(1, (int(out_vid.shape[3]) + 1) // 2),
+                cols=max(1, (int(out_vid.shape[4]) + 1) // 2),
+                spatial_scale=spatial_scale,
+                crop_t0=0,
+                crop_t1=int(out_vid.shape[2]),
+                face_map=upstream_meta.get("face_map") if face_map_p1 is None else face_map_p1,
+                smear_map=upstream_meta.get("smear_map") if smear_map_p1 is None else smear_map_p1,
+            )
+        else:
+            pan_flags = [float(g) >= 0.90 for g in (global_means or [])]
+            _probes.store_temporal_metadata(
+                out_fp,
+                block_dilations=block_dilations,
+                holds=holds,
+                diff_map=spatial_diff_map,
+                global_means=global_means or [0.0] * len(block_dilations),
+                pan_flags=pan_flags,
+                t_base=int(video.shape[2]),
+                t_dil=int(out_vid.shape[2]),
+                rows=max(1, (int(out_vid.shape[3]) + 1) // 2),
+                cols=max(1, (int(out_vid.shape[4]) + 1) // 2),
+                spatial_scale=spatial_scale,
+                crop_t0=0,
+                crop_t1=int(out_vid.shape[2]),
+                face_map=face_map_p1,
+                smear_map=smear_map_p1,
+            )
         est_tokens = _estimate_pass2_tokens(out_vid, out_aud)
         report += f"\nEstimated Pass-2 AV tokens: ~{est_tokens:,}."
         if detector_note:
@@ -720,6 +802,8 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "turbo_8step",
                         "piflow_4step",
                         "piflow_5step",
+                        "two_phase_piflow_5step",
+                        "two_phase_clean_6step",
                         "flashgen_5step",
                         "flashgen_6step",
                         "flashgen_4step",
@@ -738,7 +822,11 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
                         "distilled_2step_polish",
                         "distilled_1step_polish",
                         "turbo_1step_hd",
+                        "turbo_1step_hd_hero",
+                        "turbo_1step_hd_strong",
                         "turbo_2step_hd",
+                        "turbo_2step_hd_stable",
+                        "turbo_2step_hd_graft",
                         "taomate_1step",
                         "taomate_2step",
                         "flashgen_1step_hd",
@@ -787,14 +875,20 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
     }
 
     _STATIC_SCHEDULES = {
-        "turbo_1step_hd": [0.72, 0.0],
+        "turbo_1step_hd": [0.58, 0.0],
+        "turbo_1step_hd_hero": [0.64, 0.0],
+        "turbo_1step_hd_strong": [0.72, 0.0],
         "turbo_2step_hd": [0.80, 0.632, 0.0],
+        "turbo_2step_hd_stable": [0.58, 0.30, 0.0],
+        "turbo_2step_hd_graft": [0.66, 0.30, 0.0],
         "flashgen_5step": [1.0, 0.9770, 0.9385, 0.8608, 0.6614, 0.0],
         "flashgen_6step": [1.0, 0.9836, 0.9600, 0.9231, 0.8571, 0.6667, 0.0],
         "flashgen_4step": [1.0, 0.965517, 0.888889, 0.679245, 0.0],
         "dmad_6step": [1.0, 0.978, 0.940, 0.875, 0.730, 0.425, 0.0],
         "two_phase_10step": [1.0, 0.96, 0.91, 0.84, 0.74, 0.62, 0.48, 0.34, 0.18, 0.08, 0.0],
         "two_phase_8step": [1.0, 0.955, 0.89, 0.82, 0.68, 0.50, 0.30, 0.14, 0.0],
+        "two_phase_piflow_5step": [1.0, 0.985, 0.960, 0.8993, 0.6667, 0.0],
+        "two_phase_clean_6step": [1.0, 0.985, 0.955, 0.890, 0.760, 0.520, 0.0],
         "kling_parity_12step": [1.0, 0.997, 0.990, 0.976, 0.952, 0.916, 0.862, 0.785, 0.672, 0.510, 0.305, 0.120, 0.0],
         "kling_parity_10step": [1.0, 0.995, 0.982, 0.956, 0.912, 0.840, 0.725, 0.555, 0.310, 0.115, 0.0],
         "kling_parity_8step": [1.0, 0.992, 0.970, 0.925, 0.845, 0.700, 0.460, 0.190, 0.0],
@@ -876,113 +970,6 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
             scheduler, n_steps, float(inject), run, float(tail[0]), [round(float(x), 3) for x in tail],
         )
         return io.NodeOutput(tail)
-
-
-def _dmad_blend_renoise(denoised, noise, sigma_next, s_noise=1.0):
-    w_den = 1.0 - float(sigma_next)
-    w_noi = float(sigma_next) * float(s_noise)
-    if isinstance(denoised, NestedTensor):
-        return NestedTensor([d * w_den + n * w_noi for d, n in zip(denoised.unbind(), noise.unbind())])
-    return denoised * w_den + noise * w_noi
-
-
-def _dmad_euler_step(x, denoised, sigma, sigma_next):
-    sig = float(sigma)
-    if sig <= 1e-8:
-        return denoised
-    ratio = (float(sigma_next) - sig) / sig
-    if isinstance(x, NestedTensor):
-        return NestedTensor([xi + (xi - di) * ratio for xi, di in zip(x.unbind(), denoised.unbind())])
-    return x + (x - denoised) * ratio
-
-
-def _dmad_randn_like(x, generator):
-    if isinstance(x, NestedTensor):
-        return NestedTensor([
-            torch.randn(p.shape, dtype=torch.float32, device="cpu", generator=generator).to(device=p.device, dtype=p.dtype)
-            for p in x.unbind()
-        ])
-    return torch.randn(x.shape, dtype=torch.float32, device="cpu", generator=generator).to(device=x.device, dtype=x.dtype)
-
-
-def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disable=None, s_noise=1.0, renoise_min_sigma=0.0):
-    """Stochastic x0 re-noise sampler matching DMAD / DMD2 distilled MiniMax H3 training."""
-    from comfy.utils import model_trange as trange
-
-    extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
-    gen = torch.Generator(device="cpu").manual_seed(int(seed) + 1337) if seed is not None else None
-    ref = x.unbind()[0] if isinstance(x, NestedTensor) else x
-    s_in = ref.new_ones([ref.shape[0]])
-    total_steps = len(sigmas) - 1
-    if total_steps <= 0:
-        return x
-    min_sig = float(renoise_min_sigma or 0.0)
-    for i in trange(total_steps, disable=disable):
-        sigma = sigmas[i]
-        sigma_next = sigmas[i + 1]
-        denoised = model(x, sigma * s_in, **extra_args)
-        if callback is not None:
-            callback({"x": x, "i": i, "sigma": sigma, "sigma_hat": sigma, "denoised": denoised})
-        if float(sigma_next) == 0.0:
-            x = denoised
-        elif min_sig > 0.0 and float(sigma_next) < min_sig:
-            x = _dmad_euler_step(x, denoised, sigma, sigma_next)
-        else:
-            eps = _dmad_randn_like(denoised, gen)
-            x = _dmad_blend_renoise(denoised, eps, float(sigma_next), s_noise=s_noise)
-    return x
-
-
-class MiniMaxH3DMADReNoiseSampler(io.ComfyNode):
-    """Few-step stochastic x0 re-noise sampler for DMAD / DMD2 distilled MiniMax H3 models."""
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MiniMaxH3DMADReNoiseSampler",
-            display_name="MiniMax H3 DMAD Re-Noise Sampler",
-            category=CATEGORY,
-            description=(
-                "Stochastic x0 re-noise sampler matching DMAD / DMD2 distillation training. "
-                "Re-noises predicted x0 with fresh Gaussian noise between steps instead of ODE Euler, "
-                "unlocking crisp 5-6 step Pass 1 (~40-50% faster than 8-step beta) and sharper 2-step Pass 2."
-            ),
-            inputs=[
-                io.Float.Input(
-                    "s_noise",
-                    default=1.0,
-                    min=0.0,
-                    max=2.0,
-                    step=0.05,
-                    tooltip="Fresh re-noise scale between steps (1.0 matches DMAD/DMD2 training).",
-                ),
-                io.Float.Input(
-                    "renoise_min_sigma",
-                    default=0.0,
-                    min=0.0,
-                    max=0.98,
-                    step=0.02,
-                    optional=True,
-                    tooltip="0.0 = pure stochastic DMAD re-noise (default for Pass 2 & Pika Flex). Set 0.78-0.85 for hybrid Pass 1 (stochastic layout energy early, clean deterministic Euler late).",
-                ),
-            ],
-            outputs=[
-                io.Sampler.Output(display_name="SAMPLER"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, s_noise=1.0, renoise_min_sigma=0.0):
-        import comfy.samplers as comfy_samplers
-
-        return io.NodeOutput(
-            comfy_samplers.KSAMPLER(
-                _sample_dmad_renoise,
-                extra_options={"s_noise": float(s_noise), "renoise_min_sigma": float(renoise_min_sigma or 0.0)},
-                inpaint_options={},
-            )
-        )
 
 
 def _slice_h3_conditioning_for_crop(conditioning, f0, f1, a0, a1):
@@ -1118,8 +1105,28 @@ class MiniMaxH3CropMotionWindow(io.ComfyNode):
             return io.NodeOutput(samples, conditioning, json.dumps({"cropped": False, "reason": "empty_audio_slice"}), guide_latent)
 
         cropped_samples = dict(samples)
-        cropped_samples["samples"] = NestedTensor((full_vid[:, :, t0:t1].clone(), full_aud[..., a0:a1].clone()))
+        crop_vid = full_vid[:, :, t0:t1].clone()
+        cropped_samples["samples"] = NestedTensor((crop_vid, full_aud[..., a0:a1].clone()))
         cropped_samples["noise_mask"] = NestedTensor((full_vid_mask[:, :, t0:t1].clone(), full_aud_mask[..., a0:a1].clone()))
+        full_meta = _probes.get_temporal_metadata(video=full_vid, t_steps=t_full)
+        if full_meta is not None:
+            _probes.store_temporal_metadata(
+                _probes.latent_fingerprint(crop_vid),
+                block_dilations=full_meta["block_dilations"],
+                holds=full_meta["holds"],
+                diff_map=full_meta.get("diff_map"),
+                global_means=full_meta["global_means"],
+                pan_flags=full_meta["pan_flags"],
+                t_base=full_meta["t_base"],
+                t_dil=full_meta["t_dil"],
+                rows=full_meta["rows"],
+                cols=full_meta["cols"],
+                spatial_scale=full_meta["spatial_scale"],
+                crop_t0=t0,
+                crop_t1=t1,
+                face_map=full_meta.get("face_map"),
+                smear_map=full_meta.get("smear_map"),
+            )
         cropped_cond = _slice_h3_conditioning_for_crop(conditioning, f0, f1, a0, a1)
         cropped_guide = guide_latent
         if guide_latent is not None and isinstance(guide_latent, dict) and "samples" in guide_latent:
@@ -1202,6 +1209,25 @@ class MiniMaxH3MergeMotionWindow(io.ComfyNode):
         out = dict(full_samples)
         out["samples"] = NestedTensor((stitched, full_aud))
         out.pop("noise_mask", None)
+        prev_meta = _probes.get_temporal_metadata(video=full_vid, t_steps=t_full)
+        if prev_meta is not None:
+            _probes.store_temporal_metadata(
+                _probes.latent_fingerprint(stitched),
+                block_dilations=prev_meta["block_dilations"],
+                holds=prev_meta["holds"],
+                diff_map=prev_meta.get("diff_map"),
+                global_means=prev_meta["global_means"],
+                pan_flags=prev_meta["pan_flags"],
+                t_base=prev_meta["t_base"],
+                t_dil=t_full,
+                rows=prev_meta["rows"],
+                cols=prev_meta["cols"],
+                spatial_scale=prev_meta["spatial_scale"],
+                crop_t0=0,
+                crop_t1=t_full,
+                face_map=prev_meta.get("face_map"),
+                smear_map=prev_meta.get("smear_map"),
+            )
         return io.NodeOutput(out)
 
 
@@ -1339,10 +1365,11 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
     @classmethod
     @torch.no_grad()
     def _decode_chunked_noncausal(cls, vae, video, starts):
-        """Decode Sol-H3-VAE (noncausal=True) in 5-latent block-aligned windows with a 1-block halo.
+        """Decode Sol-H3-VAE / CrispVAE (noncausal=True) in 5-latent block-aligned windows with a 1-block halo.
 
         Prevents 8 GB VRAM OOM and 10+ GB RAM spikes on long 10s+ 4x-expanded clips while matching
-        NonCausalViT3DDecoder's exact local 2-block (block=5, time_shift=2) receptive field.
+        NonCausalViT3DDecoder's exact local 2-block (block=5, time_shift=2) receptive field and preserving
+        CrispVAE's clip-wide ContentAnchor2D and causal DetailHead state across chunks.
         """
         fsm = vae.first_stage_model
         vae.throw_exception_if_invalid()
@@ -1350,6 +1377,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         frames_per_block = block_t * int(fsm.vae_ratio_t) - int(fsm.decoder.frames_to_trim)
         total_t = int(video.shape[2])
         num_blocks = (total_t + block_t - 1) // block_t
+        is_crisp = bool(getattr(fsm.decoder, "use_anchor", False) or getattr(fsm.decoder, "use_detail", False))
         # Dynamically size Sol-H3-VAE windows from free VRAM (after UNET unload, 52t-65t at 1344x768
         # uses only ~2.8-3.4 GB peak VRAM and runs ~16% faster with zero chunk seam in a single pass).
         free_gb = 4.0
@@ -1359,13 +1387,14 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         area_scale = max(0.5, px_area / float(1344 * 768))
         # Keep Sol-H3-VAE safely below WDDM spill on 8 GB GPUs at 1080p/2K
         # (~0.38 GB per 5-latent block * area_scale on top of ~1.9 GB VAE weights + display reserve).
-        usable_act_gb = max(1.2, free_gb - 2.4)
-        if free_gb >= 5.2 * area_scale:
+        gb_per_block = (0.46 if is_crisp else 0.38) * area_scale
+        usable_act_gb = max(1.2, free_gb - (2.6 if is_crisp else 2.4))
+        if free_gb >= (5.8 if is_crisp else 5.2) * area_scale:
             core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
-        elif free_gb >= 3.8 * area_scale:
+        elif free_gb >= (4.3 if is_crisp else 3.8) * area_scale:
             core_blocks = 9   # up to 45 latent tokens
         else:
-            max_total_blocks = max(3, int(usable_act_gb / (0.38 * area_scale)))
+            max_total_blocks = max(3, int(usable_act_gb / max(0.15, gb_per_block)))
             if num_blocks <= max_total_blocks:
                 core_blocks = num_blocks
             else:
@@ -1390,43 +1419,73 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
             latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
 
-            for core_b0 in range(0, num_blocks, core_blocks):
-                if keep_cursor >= num_keep:
-                    break
-                core_b1 = min(num_blocks, core_b0 + core_blocks)
-                core_f0 = core_b0 * frames_per_block
-                core_f1 = min(full_shape[2], core_b1 * frames_per_block)
-                if starts[keep_cursor] >= core_f1:
-                    continue
+            # When chunking CrispVAE on long 1080p clips, precompute the exact clip-wide ContentAnchor2D
+            # once across all frames (time-chunked) so every window shares identical stationary detail anchors.
+            orig_anchor_fwd = None
+            clip_anchors = None
+            if (
+                halo_blocks > 0
+                and getattr(fsm.decoder, "use_anchor", False)
+                and hasattr(fsm.decoder, "anchor")
+            ):
+                clip_anchors = []
+                for b_idx in range(video.shape[0]):
+                    pqc_parts = []
+                    for t_i in range(0, total_t, 15):
+                        z_seg = video[b_idx:b_idx + 1, :, t_i:t_i + 15].to(device=vae.device, dtype=vae.vae_dtype)
+                        z_seg = z_seg * latents_std + latents_mean
+                        pqc_parts.append(fsm.post_quant_conv(z_seg))
+                    z_pqc_full = torch.cat(pqc_parts, dim=2)
+                    del pqc_parts
+                    clip_anchors.append(fsm.decoder.anchor(z_pqc_full, fsm.decoder.x_embedder))
+                    del z_pqc_full
+                orig_anchor_fwd = fsm.decoder.anchor.forward
 
-                win_b0 = max(0, core_b0 - halo_blocks)
-                win_b1 = min(num_blocks, core_b1 + halo_blocks)
-                t0 = win_b0 * block_t
-                t1 = min(total_t, win_b1 * block_t)
-                win_f0 = win_b0 * frames_per_block
+            try:
+                for core_b0 in range(0, num_blocks, core_blocks):
+                    if keep_cursor >= num_keep:
+                        break
+                    core_b1 = min(num_blocks, core_b0 + core_blocks)
+                    core_f0 = core_b0 * frames_per_block
+                    core_f1 = min(full_shape[2], core_b1 * frames_per_block)
+                    if starts[keep_cursor] >= core_f1:
+                        continue
 
-                chunk_z = video[:, :, t0:t1].to(device=vae.device, dtype=vae.vae_dtype)
-                chunk_z = chunk_z * latents_std + latents_mean
-                for b_idx in range(chunk_z.shape[0]):
-                    for local_f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(chunk_z[b_idx:b_idx + 1])):
-                        global_f0 = win_f0 + int(local_f0)
-                        global_f1 = global_f0 + int(part.shape[2])
-                        if global_f1 <= core_f0 or global_f0 >= core_f1:
-                            continue
-                        local_idx = []
-                        start_keep = keep_cursor
-                        while keep_cursor < num_keep and starts[keep_cursor] < min(global_f1, core_f1):
-                            if starts[keep_cursor] >= max(global_f0, core_f0):
-                                local_idx.append(starts[keep_cursor] - global_f0)
-                                keep_cursor += 1
-                            else:
-                                break
-                        if local_idx:
-                            selected = part[:, :, local_idx, :, :]
-                            output_buffer[b_idx:b_idx + 1, :, start_keep:keep_cursor, :, :].copy_(
-                                fsm._finalize_pixels(selected)
-                            )
-                del chunk_z
+                    win_b0 = max(0, core_b0 - halo_blocks)
+                    win_b1 = min(num_blocks, core_b1 + halo_blocks)
+                    t0 = win_b0 * block_t
+                    t1 = min(total_t, win_b1 * block_t)
+                    win_f0 = win_b0 * frames_per_block
+
+                    chunk_z = video[:, :, t0:t1].to(device=vae.device, dtype=vae.vae_dtype)
+                    chunk_z = chunk_z * latents_std + latents_mean
+                    for b_idx in range(chunk_z.shape[0]):
+                        if clip_anchors is not None:
+                            _a_cached = clip_anchors[b_idx]
+                            fsm.decoder.anchor.forward = lambda _z, _emb, _a=_a_cached: _a
+                        for local_f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(chunk_z[b_idx:b_idx + 1])):
+                            global_f0 = win_f0 + int(local_f0)
+                            global_f1 = global_f0 + int(part.shape[2])
+                            if global_f1 <= core_f0 or global_f0 >= core_f1:
+                                continue
+                            local_idx = []
+                            start_keep = keep_cursor
+                            while keep_cursor < num_keep and starts[keep_cursor] < min(global_f1, core_f1):
+                                if starts[keep_cursor] >= max(global_f0, core_f0):
+                                    local_idx.append(starts[keep_cursor] - global_f0)
+                                    keep_cursor += 1
+                                else:
+                                    break
+                            if local_idx:
+                                selected = part[:, :, local_idx, :, :]
+                                output_buffer[b_idx:b_idx + 1, :, start_keep:keep_cursor, :, :].copy_(
+                                    fsm._finalize_pixels(selected)
+                                )
+                    del chunk_z
+            finally:
+                if orig_anchor_fwd is not None:
+                    fsm.decoder.anchor.forward = orig_anchor_fwd
+                clip_anchors = None
 
         if keep_cursor != num_keep:
             raise RuntimeError(f"MiniMaxH3TemporalVAEDecode (Sol-VAE) recovered {keep_cursor} of {num_keep} frames.")
@@ -1454,7 +1513,9 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             except (json.JSONDecodeError, TypeError, ValueError):
                 holds = None
 
-        fsm = getattr(vae, "first_stage_model", None)
+        # Unwrap CrispVAEWrapper (whose __getattr__ delegates to _enc_vae first) so decode uses _dec_vae!
+        dec_vae = getattr(vae, "_dec_vae", None) or vae
+        fsm = getattr(dec_vae, "first_stage_model", None)
         is_noncausal_sol = (
             fsm is not None
             and bool(getattr(fsm, "noncausal", False))
@@ -1462,13 +1523,18 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             and hasattr(fsm.decoder, "iter_decode")
             and video.shape[2] > 1
         )
+        is_crisp_dec = bool(
+            is_noncausal_sol
+            and (getattr(fsm.decoder, "use_anchor", False) or getattr(fsm.decoder, "use_detail", False))
+        )
         try:
             if not holds or all(h == 1 for h in holds):
-                if is_noncausal_sol and video.shape[2] > 65:
+                chunk_thresh = 45 if (is_crisp_dec and int(video.shape[3]) * int(video.shape[4]) > 48 * 84) else 65
+                if is_noncausal_sol and video.shape[2] > chunk_thresh:
                     total_f = int(fsm.decode_output_shape(video.shape)[2])
-                    images = cls._decode_chunked_noncausal(vae, video, list(range(total_f)))
+                    images = cls._decode_chunked_noncausal(dec_vae, video, list(range(total_f)))
                 else:
-                    images = vae.decode(video)
+                    images = dec_vae.decode(video)
                 if images.ndim == 5:
                     images = images.reshape(-1, images.shape[-3], images.shape[-2], images.shape[-1])
             else:
@@ -1480,7 +1546,7 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
                     expected_total = int(fsm.decode_output_shape(video.shape)[2])
                     if cur != expected_total:
                         raise RuntimeError(f"Hold map sums to {cur} frames, expected {expected_total} from latent.")
-                    images = cls._decode_chunked_noncausal(vae, video, starts)
+                    images = cls._decode_chunked_noncausal(dec_vae, video, starts)
                 else:
                     can_trim = (
                         trim_tail_padding
@@ -1494,9 +1560,9 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
                         expected_total = fsm.decode_output_shape(video.shape)[2]
                         if cur != expected_total:
                             raise RuntimeError(f"Hold map sums to {cur} frames, expected {expected_total} from latent.")
-                        images = cls._decode_trimmed_temporal(vae, video, starts)
+                        images = cls._decode_trimmed_temporal(dec_vae, video, starts)
                     else:
-                        images = vae.decode(video)
+                        images = dec_vae.decode(video)
                         idx_t = torch.tensor(starts, dtype=torch.long)
                         if images.ndim == 5:
                             if cur != images.shape[1]:
@@ -1510,48 +1576,11 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             del images
             return io.NodeOutput(result)
         finally:
-            if hasattr(vae, "patcher"):
-                model_management.unload_model_and_clones(vae.patcher)
+            seen_p = set()
+            for _v in (dec_vae, vae):
+                _p = getattr(_v, "patcher", None)
+                if _p is not None and id(_p) not in seen_p:
+                    seen_p.add(id(_p))
+                    model_management.unload_model_and_clones(_p)
             model_management.soft_empty_cache()
 
-
-class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
-    """Load H3-Causal-Upsampler, TaoMate-RefVSR-upsampler, or standard LBH 3D as a native LATENT_UPSCALE_MODEL."""
-
-    @classmethod
-    def define_schema(cls):
-        names = folder_paths.get_filename_list(SPATIAL_MODELS) if SPATIAL_MODELS in folder_paths.folder_names_and_paths else []
-        models = [name for name in names if name.lower().endswith(".safetensors")]
-        default_name = next(
-            (m for m in models if "causal" in m.lower()),
-            next((m for m in models if "taomate" in m.lower()), models[0] if models else "none"),
-        )
-        return io.Schema(
-            node_id="MiniMaxH3TaoMateUpsamplerLoader",
-            display_name="MiniMax H3 Spatial Upsampler Loader (H3-Causal / TaoMate / LBH)",
-            category=CATEGORY,
-            description=(
-                "Loads H3-Causal-Upsampler (single-normalized streaming causal upsampler), TaoMate-RefVSR-upsampler.safetensors "
-                "(512-ch spatial residual), or a standard MiniMax H3 3D latent upscaler as a LATENT_UPSCALE_MODEL compatible "
-                "with native MiniMaxH3LatentUpscaleWithModel."
-            ),
-            inputs=[
-                io.Combo.Input(
-                    "model_name",
-                    options=models or ["none"],
-                    default=default_name,
-                    tooltip="Spatial upscaler in models/latent_upscale_models/ (e.g. H3-Causal-Upsampler/model.safetensors, TaoMate-RefVSR-upsampler.safetensors, or minimax_h3_latent_upscaler_3d_fp16.safetensors).",
-                ),
-            ],
-            outputs=[
-                io.LatentUpscaleModel.Output(display_name="upscale_model"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, model_name):
-        from .temporal_checkpoint import load_resizer
-
-        path = _resolve_folder_file(SPATIAL_MODELS, model_name)
-        patcher, _, _ = load_resizer(path)
-        return io.NodeOutput(patcher)

@@ -1,6 +1,8 @@
 """Zero-reload MiniMax H3 runtime optimizations: Diffusion Cache, Spark/Sol/SLA Attention, OOM Guard, and Ref Pruning."""
+from collections import OrderedDict
 import copy
 import gc
+import hashlib
 import logging
 import math
 import os
@@ -19,12 +21,133 @@ from .bypass_lora import (
     _H3_STEP_GATED_ACTIVE,
     _estimate_active_bypass_lora_gb,
     _estimate_h3_tokens,
+    _get_forced_pass_id,
     _infer_h3_pass_id,
     _install_fast_bypass_lora_patch,
     _is_zero_noise_tensor,
 )
 
-_H3_PRUNED_LAYOUT_CACHE = {}
+_H3_PRUNED_LAYOUT_CACHE = OrderedDict()
+
+
+class _H3SequentialContextHandler(comfy.context_windows.IndexListContextHandler):
+    """IndexListContextHandler that propagates `context_window` to Hourglass during sequential carry
+    and only updates newly-owned frames in the carry buffer (preserving prior windows bit-for-bit)."""
+
+    def _sample_windows(
+        self,
+        executor,
+        guider,
+        sigmas,
+        extra_args,
+        callback,
+        noise,
+        latent_image,
+        denoise_mask,
+        disable_pbar,
+        window_state,
+        windows,
+        total_steps,
+    ):
+        model = guider.inner_model
+        steps = len(sigmas) - 1
+        cond_lists = list(guider.conds.values())
+        dims = window_state.modality_dims
+
+        def unpack(t, shapes):
+            return list(comfy.utils.unpack_latents(t, shapes)) if window_state.is_multimodal else [t]
+
+        def pack(parts):
+            return comfy.utils.pack_latents(parts) if window_state.is_multimodal else (parts[0], [parts[0].shape])
+
+        shapes = window_state.latent_shapes
+        noise_parts = unpack(noise, shapes)
+        mask_parts = unpack(denoise_mask, shapes) if denoise_mask is not None else None
+        state = [torch.empty_like(p) for p in noise_parts]
+        clean = [p.clone() for p in unpack(latent_image, shapes)]
+        owned = [0] * len(dims)
+        base_mo = {k: v for k, v in extra_args["model_options"].items() if k != "context_handler"}
+        conds, latent_shapes = guider.conds, model.latent_shapes
+
+        for wi, window in enumerate(windows):
+            warm_args = {**extra_args, "model_options": dict(base_mo)}
+            warm_to = dict(base_mo.get("transformer_options", {}))
+            warm_to["context_window"] = window
+            warm_args["model_options"]["transformer_options"] = warm_to
+            if extra_args.get("seed") is not None:
+                warm_args["seed"] = extra_args["seed"] + wi
+            mod_windows = [window.get_window_for_modality(m) for m in range(len(dims))]
+            sub_noise, sub_shapes = pack([w.get_tensor(p) for w, p in zip(mod_windows, noise_parts)])
+            sub_latent, _ = pack([w.get_tensor(p) for w, p in zip(mod_windows, clean)])
+            masks = [w.get_tensor(p) for w, p in zip(mod_windows, mask_parts)] if mask_parts is not None else None
+            held_primary = 0
+            for m, w in enumerate(mod_windows):
+                held = owned[m] - w.index_list[0]
+                if held > 0:
+                    start = max(0, held - self.sequential_carry) if m == 0 else 0
+                    if m == 0:
+                        held_primary = held - start
+                    if masks is None:
+                        masks = [torch.ones_like(p) for p in unpack(sub_noise, sub_shapes)]
+                    masks[m].narrow(dims[m], start, held - start).zero_()
+            sub_mask = pack(masks)[0] if masks is not None else None
+
+            logging.info(
+                "Context window (carry) %d/%d: frames %d-%d of %d (held %dt)",
+                wi + 1,
+                len(windows),
+                window.index_list[0],
+                window.index_list[-1],
+                window_state.latents[0].shape[self.dim],
+                held_primary,
+            )
+
+            sub_conds = [self.get_resized_cond(c, window_state.latents[0], window) for c in cond_lists]
+            window_state.patch_latent_shapes(sub_conds, sub_shapes)
+            if sub_mask is not None:
+                mask_conds = model.denoise_mask_conds(sub_mask, sub_shapes)
+                for c in sub_conds:
+                    for item in c or []:
+                        item["model_conds"].update(mask_conds)
+
+            def window_callback(i, x0, x, total):
+                for m, (w, p) in enumerate(zip(mod_windows, unpack(x0, sub_shapes))):
+                    local = max(0, owned[m] - w.index_list[0])
+                    n = len(w.index_list) - local
+                    if n > 0:
+                        clean[m].narrow(dims[m], w.index_list[0] + local, n).copy_(p.narrow(dims[m], local, n))
+                if callback is not None:
+                    full = pack(clean)[0]
+                    callback(wi * steps + i, full, full, total_steps)
+
+            guider.conds = dict(zip(conds.keys(), sub_conds))
+            model.latent_shapes = sub_shapes if window_state.is_multimodal else latent_shapes
+            try:
+                out = executor(guider, sigmas, warm_args, window_callback, sub_noise, sub_latent, sub_mask, disable_pbar)
+            finally:
+                guider.conds, model.latent_shapes = conds, latent_shapes
+            out_state = model.model_sampling.noise_scaling(sigmas[-1], torch.zeros_like(out), out)
+            for m, (w, x_part, x_clean_part) in enumerate(zip(mod_windows, unpack(out_state, sub_shapes), unpack(out, sub_shapes))):
+                local = max(0, owned[m] - w.index_list[0])
+                n = len(w.index_list) - local
+                if n > 0:
+                    state[m].narrow(dims[m], w.index_list[0] + local, n).copy_(x_part.narrow(dims[m], local, n))
+                    if float(sigmas[-1]) <= 1e-6:
+                        clean[m].narrow(dims[m], w.index_list[0] + local, n).copy_(x_clean_part.narrow(dims[m], local, n))
+                owned[m] = w.index_list[-1] + 1
+
+        return pack(state)[0]
+
+
+def _h3_context_sampler_wrapper(executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs):
+    model_options = extra_args.get("model_options", None) if isinstance(extra_args, dict) else None
+    handler = model_options.get("context_handler", None) if isinstance(model_options, dict) else None
+    if handler is not None and getattr(handler, "sequential_steps", 0) > 0:
+        return handler.sample_sequential(executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs)
+    if handler is not None and getattr(handler, "freenoise", False):
+        conds = [guider.conds.get("positive", guider.conds.get("negative", []))]
+        noise = handler._apply_freenoise(noise, conds, extra_args["seed"], guider.model_patcher.model)
+    return executor(guider, sigmas, extra_args, callback, noise, *args, **kwargs)
 
 
 class _H3DiffusionCache:
@@ -305,6 +428,13 @@ def _install_h3_ref_prune_patch():
         logging.warning("[MiniMaxH3RefPrune] Failed to install _cond_video_rows patch: %s", exc)
 
 
+def _mask_fingerprint(mask):
+    if mask is None:
+        return None
+    m_cpu = mask.detach().to(device="cpu", dtype=torch.bool).contiguous()
+    return (int(m_cpu.numel()), int(m_cpu.sum().item()), hashlib.sha1(m_cpu.numpy().tobytes()).hexdigest()[:16])
+
+
 def _compact_h3_layout_with_masks(orig_layout, refs):
     """Return a compacted PackedLayout keeping exact 3D RoPE position_ids for surviving ref tokens."""
     ref_img_masks = []
@@ -318,10 +448,11 @@ def _compact_h3_layout_with_masks(orig_layout, refs):
     cache_key = (
         orig_layout.signature,
         tuple(orig_layout.segments),
-        tuple((id(m), int(m.numel()), int(m.sum().item())) if m is not None else None for m in ref_img_masks),
+        tuple(_mask_fingerprint(m) for m in ref_img_masks),
     )
     cached = _H3_PRUNED_LAYOUT_CACHE.get(cache_key)
     if cached is not None:
+        _H3_PRUNED_LAYOUT_CACHE.move_to_end(cache_key)
         return cached
 
     keep_seq = torch.ones(orig_layout.seq_len, dtype=torch.bool)
@@ -357,9 +488,10 @@ def _compact_h3_layout_with_masks(orig_layout, refs):
     new_layout.img_update = torch.cat(img_update) if img_update else torch.zeros(0, dtype=torch.bool)
     new_layout.audio_pos = torch.cat(audio_pos)
     new_layout.audio_update = torch.cat(audio_update)
-    if len(_H3_PRUNED_LAYOUT_CACHE) >= 8:
-        _H3_PRUNED_LAYOUT_CACHE.pop(next(iter(_H3_PRUNED_LAYOUT_CACHE)))
     _H3_PRUNED_LAYOUT_CACHE[cache_key] = new_layout
+    _H3_PRUNED_LAYOUT_CACHE.move_to_end(cache_key)
+    while len(_H3_PRUNED_LAYOUT_CACHE) > 8:
+        _H3_PRUNED_LAYOUT_CACHE.popitem(last=False)
     return new_layout
 
 
@@ -484,6 +616,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     n = x.shape[0]
                     if n <= 8192:
                         return _orig_mlp_fwd(self, x)
+                    if not torch.is_grad_enabled():
+                        for i in range(0, n, 4096):
+                            x[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
+                        return x
                     out = torch.empty_like(x)
                     for i in range(0, n, 4096):
                         out[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
@@ -605,14 +741,29 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     pr_ref = to_ref.setdefault("patches_replace", {})
                     dit_ref = dict(pr_ref.get("dit") or {})
                     saved_skip_dit = pr_ref.get("dit")
-                    for bi in skip_refine_ids:
+                    hg_cfg = to_ref.get("_h3_temporal_hourglass_cfg")
+                    safe_skip_ids = list(skip_refine_ids)
+                    if isinstance(hg_cfg, dict) and hg_cfg.get("mode", "off") != "off":
+                        hg_begin = int(hg_cfg.get("begin", 4))
+                        hg_stop = int(hg_cfg.get("stop", 33))
+                        colliding = [bi for bi in safe_skip_ids if hg_begin <= bi <= hg_stop]
+                        if colliding:
+                            logging.warning(
+                                "[MiniMaxH3FastPatch] Dropping refine_skip_blocks %s that collide with active Temporal Hourglass span [%d..%d].",
+                                colliding,
+                                hg_begin,
+                                hg_stop,
+                            )
+                            safe_skip_ids = [bi for bi in safe_skip_ids if not (hg_begin <= bi <= hg_stop)]
+                    for bi in safe_skip_ids:
                         dit_ref[("double_block", bi)] = _skip_refine_block
                     pr_ref["dit"] = dit_ref
-                    logging.info(
-                        "[MiniMaxH3FastPatch] Pass-2/3 H3-Tiny block skip active: skipping %d/50 blocks (%s).",
-                        len(skip_refine_ids),
-                        refine_skip_blocks,
-                    )
+                    if safe_skip_ids:
+                        logging.info(
+                            "[MiniMaxH3FastPatch] Pass-2/3 H3-Tiny block skip active: skipping %d/50 blocks (%s).",
+                            len(safe_skip_ids),
+                            ",".join(str(x) for x in safe_skip_ids),
+                        )
                 if oom_guard_on and guider is not None:
                     t_lat, h_lat, w_lat, vid_tok, static_ref_tok, synced_ref_per_t = _estimate_h3_tokens(
                         latent_image, latent_shapes, getattr(guider, "conds", None)
@@ -627,7 +778,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         noise_in = kwargs.get("noise", args[0] if len(args) > 0 else None)
                         mask_in = kwargs.get("denoise_mask", args[4] if len(args) > 4 else None)
                         is_p1_cont = (start_sigma <= 0.92 and mask_in is None and _is_zero_noise_tensor(noise_in))
-                        pass_id = _infer_h3_pass_id(start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont)
+                        forced_pid = _get_forced_pass_id(getattr(guider, "conds", None))
+                        pass_id = forced_pid if forced_pid is not None else _infer_h3_pass_id(
+                            start_sigma, h_lat, w_lat, synced_ref_per_t, is_p1_continuation=is_p1_cont
+                        )
                         active_lora_gb = _estimate_active_bypass_lora_gb(guider.model_patcher, pass_id, start_sigma)
                         excess_lora_gb = max(0.0, active_lora_gb - 0.20)
                         accum_gb = min(0.35, max(0.0, (vid_tok - 120_000) / 600_000.0))
@@ -641,6 +795,20 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         has_active_lora = active_lora_gb > 0.01
                         dense_budget = int(28_000 * vram_scale)
                         full_ctx_budget = int((56_000 if has_active_lora else 60_000) * vram_scale)
+                        stream_mult = float(
+                            guider.model_options.get("transformer_options", {}).get("_h3_streamed_low_vram_budget_mult", 1.0)
+                        )
+                        if is_refine and pass_id == 3 and stream_mult > 1.01:
+                            full_ctx_budget = int(full_ctx_budget * stream_mult)
+                        hg_cfg = guider.model_options.get("transformer_options", {}).get("_h3_temporal_hourglass_cfg")
+                        hg_active_refine = (
+                            is_refine
+                            and isinstance(hg_cfg, dict)
+                            and hg_cfg.get("mode", "off") not in ("off", "temporal_light_kv")
+                            and sparse_patch is not None
+                        )
+                        if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
+                            full_ctx_budget = int(full_ctx_budget * 1.20)
                         # Pass-1 Quality Guard: 5s-10s clips (10K-22K tokens) should never suffer 10% Spark-Attn
                         # from step 1 while forming global lighting, faces, and composition. Keep Pass 1 dense
                         # up to 24K tokens (under auto_spark), and if larger keep the first 25% of steps dense + >=20% Spark.
@@ -733,13 +901,13 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
                                     if cls_name == "MiniMaxH3":
                                         continue
-                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "AutoencoderKL")
+                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "LBH2DSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "MiniMaxH3CrispVideoVAE", "AutoencoderKL")
                                     if is_te_or_aux:
                                         lm.model_unload()
                                         model_management.current_loaded_models.pop(idx_m)
                                         unloaded_aux.append(cls_name or type(lm.model).__name__)
                                 if unloaded_aux:
-                                    stage_lbl = "Pass-3" if is_refine else "Pass-1"
+                                    stage_lbl = f"Pass-{pass_id}"
                                     logging.info(
                                         "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before %s: %s.",
                                         stage_lbl, ", ".join(unloaded_aux),
@@ -752,15 +920,19 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
                             win_budget = int((52_000 if has_active_lora else 56_000) * vram_scale)
+                            if is_refine and pass_id == 3 and stream_mult > 1.01:
+                                win_budget = int(win_budget * stream_mult)
+                            if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
+                                win_budget = int(win_budget * 1.15)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
                             max_win_t = max(7, ((raw_t - 2) // 5) * 5 + 2)
                             if max_win_t < t_lat:
-                                # Full-length IC video refs and short high-res Pass-3 refine windows (<=22t, e.g. 1088p+)
-                                # are already anchored by Pass 1+2, so 2t (5f) pyramid overlap cuts window count ~40%
-                                # while staying seam-free on 10s+ clips.
-                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17 or (is_refine and max_win_t <= 22)) else 7
+                                # Keep a full 7t (22f) pyramid overlap on Pass-3 HD windows (>=17t) so 1080p
+                                # ContextWindow boundaries crossfade smoothly without 1-frame background/belt pops;
+                                # only drop to 2t when IC video refs are active or the window itself is <17t.
+                                ov_t = 2 if (synced_ref_per_t > 0 or max_win_t < 17) else 7
                                 # Shrink window to minimal 5*k+2 size keeping the same window count (avoids wasted overlap)
                                 stride_max = max(1, max_win_t - ov_t)
                                 n_wins = max(2, math.ceil((t_lat - ov_t) / stride_max))
@@ -785,8 +957,18 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 )
                                 if not is_refine and n_steps >= 4:
                                     try:
-                                        guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(
+                                        guider.model_options["context_handler"] = _H3SequentialContextHandler(
                                             **ctx_kwargs, sequential_steps=2, sequential_carry=2,
+                                        )
+                                    except TypeError:
+                                        guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
+                                elif is_refine and pass_id == 3 and synced_ref_per_t == 0 and ov_t >= 5:
+                                    # Carry previous window's clean HD latents (mask=0 across the 7t overlap)
+                                    # into the next Pass-3 window so fine static details (text/signs/buttons/belts)
+                                    # stay locked across all 1080p ContextWindows instead of re-hallucinating per window.
+                                    try:
+                                        guider.model_options["context_handler"] = _H3SequentialContextHandler(
+                                            **ctx_kwargs, sequential_steps=min(max(1, n_steps), 2), sequential_carry=ov_t,
                                         )
                                     except TypeError:
                                         guider.model_options["context_handler"] = comfy.context_windows.IndexListContextHandler(**ctx_kwargs)
@@ -795,9 +977,12 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 added_ctx_handler = True
                                 logging.info(
                                     "[MiniMaxH3FastPatch] Auto-OOM Guard: %d tokens (%dt x %dx%d) > %.1f GB budget (%d, active_lora=%.2f GB, eff_vram=%.1f GB); "
-                                    "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df).",
+                                    "engaging MiniMaxH3ContextWindows (length=%dt/%df, overlap=%dt/%df, carry=%dt).",
                                     total_tok, t_lat, w_lat * 16, h_lat * 16, vram_gb, full_ctx_budget, active_lora_gb, eff_vram_gb,
                                     win_t, ((win_t - 2) // 5) * 17 + 5, ov_t, ((ov_t - 2) // 5) * 17 + 5,
+                                    getattr(guider.model_options["context_handler"], "sequential_carry", 0)
+                                    if getattr(guider.model_options["context_handler"], "sequential_steps", 0) > 0
+                                    else 0,
                                 )
                 try:
                     return sample_fn(*args, **kwargs)
@@ -829,11 +1014,18 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                 "MiniMaxH3FastPatch_outer_gate",
                 _outer_sample_gate,
             )
+            m.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.SAMPLER_SAMPLE,
+                "MiniMaxH3FastPatch_context_carry",
+                _h3_context_sampler_wrapper,
+            )
 
         # Continuous-ODE step-gated ref drop + 3D-RoPE-preserving reference token pruning:
         # 1) Strips video refs tagged with ic_drop_sigma or ref_drop_sigma once sigma <= drop_at.
         # 2) Compacts layout & cond_video_latents for refs carrying keep_mask while preserving exact (t,h,w) RoPE.
-        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options={}, minimax_payload=None, **kwargs):
+        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options=None, minimax_payload=None, **kwargs):
+            if transformer_options is None:
+                transformer_options = {}
             payload = minimax_payload
             if isinstance(payload, dict) and payload.get("refs"):
                 sigma_v = float(timestep.flatten()[0].item()) / 1000.0
