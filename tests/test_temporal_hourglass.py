@@ -63,8 +63,26 @@ def _install_standalone_comfy_stubs():
     fp_mod.models_dir = str(COMFY_ROOT / "models")
     fp_mod.folder_names_and_paths = {}
     fp_mod.add_model_folder_path = lambda k, v: fp_mod.folder_names_and_paths.setdefault(k, ([], set()))[0].append(v)
-    fp_mod.get_filename_list = lambda k: []
-    fp_mod.get_full_path = lambda k, name: None
+    fp_mod.get_folder_paths = lambda k: list(fp_mod.folder_names_and_paths.get(k, ([], set()))[0])
+    fp_mod.get_filename_list = lambda k: [
+        p.name for d in fp_mod.get_folder_paths(k) if Path(d).is_dir() for p in Path(d).iterdir() if p.is_file()
+    ]
+
+    def _stub_get_full_path(k, name):
+        for d in fp_mod.get_folder_paths(k):
+            cand = Path(d) / name
+            if cand.is_file():
+                return str(cand)
+        return None
+
+    def _stub_get_full_path_or_raise(k, name):
+        res = _stub_get_full_path(k, name)
+        if res is None:
+            raise FileNotFoundError(name)
+        return res
+
+    fp_mod.get_full_path = _stub_get_full_path
+    fp_mod.get_full_path_or_raise = _stub_get_full_path_or_raise
     fp_mod.get_temp_directory = lambda: tempfile.gettempdir()
     sys.modules["folder_paths"] = fp_mod
 
@@ -91,6 +109,16 @@ def _install_standalone_comfy_stubs():
     mp_mod.malloc_graph_end = lambda: None
     mp_mod.pause_malloc_graph = lambda: contextlib.nullcontext()
     comfy_mod.model_prefetch = mp_mod
+
+    cw_mod = ModuleType("comfy.context_windows")
+    cw_mod.IndexListContextHandler = type("IndexListContextHandler", (), {})
+    comfy_mod.context_windows = cw_mod
+
+    ops_mod = ModuleType("comfy.ops")
+    comfy_mod.ops = ops_mod
+
+    nh_mod = ModuleType("node_helpers")
+    nh_mod.conditioning_set_values = lambda c, v, append=False: c
 
     utils_mod = ModuleType("comfy.utils")
     utils_mod.load_torch_file = lambda p, safe_load=True: {}
@@ -122,6 +150,9 @@ def _install_standalone_comfy_stubs():
         ("comfy.nested_tensor", nt_mod),
         ("comfy.patcher_extension", pe_mod),
         ("comfy.model_prefetch", mp_mod),
+        ("comfy.context_windows", cw_mod),
+        ("comfy.ops", ops_mod),
+        ("node_helpers", nh_mod),
         ("comfy.utils", utils_mod),
         ("comfy.lora", lora_mod),
         ("comfy.lora_convert", lora_conv_mod),
@@ -558,7 +589,7 @@ class TestTemporalHourglass(unittest.TestCase):
                 "--steps", "80",
             ])
             self.assertEqual(rc, 0)
-            loaded = probes_mod.load_probe_direction(str(out_probe), expected_dim=5376)
+            loaded = probes_mod.load_probe_direction(str(out_probe), expected_dim=5376, allow_direct_path=True)
             self.assertIsNotNone(loaded)
             vec, blk = loaded
             self.assertEqual(blk, 28)
@@ -581,6 +612,8 @@ class TestTemporalHourglass(unittest.TestCase):
             probe_path = Path(tmp) / "tiny_face_probe.safetensors"
             f_dir = F.normalize(torch.randn(64), dim=0)
             fit_probes.save_probe_safetensors(probe_path, f_dir, probe_kind="face", block_index=6)
+            import folder_paths as _fp
+            _fp.add_model_folder_path("h3_probes", tmp)
 
             dm = _TinyMockH3Model(num_blocks=12, hidden=64)
             patcher = _TinyMockPatcher(dm)
@@ -590,7 +623,7 @@ class TestTemporalHourglass(unittest.TestCase):
                 pass_scope="auto_pass2_and_3",
                 first_blocks=2,
                 last_blocks=4,
-                face_probe=str(probe_path),
+                face_probe="tiny_face_probe.safetensors",
             ).result[0]
             wrapper = patched.wrappers[hourglass_nodes.comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL][hourglass_nodes.HOURGLASS_WRAPPER_KEY]
 
@@ -698,6 +731,10 @@ class TestTemporalHourglass(unittest.TestCase):
                 self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][5]), 0.0, places=4)
                 self.assertEqual(int(opt_nodes[0]["widgets_values"][6]), 38)
                 self.assertEqual(nodes[49]["widgets_values"][0], "turbo_1step_hd_hero")
+            self.assertFalse(
+                any(n["type"] == "VHS_LoadVideo" for n in wf["nodes"]),
+                f"{fname}: should use native LoadVideo + GetVideoComponents instead of VHS_LoadVideo",
+            )
             for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
                 self.assertIn(s_id, nodes)
                 self.assertIn(d_id, nodes)
@@ -1260,6 +1297,34 @@ class TestTemporalHourglass(unittest.TestCase):
         # Face cell (0, 0, 0) must remain singleton (group size 1)
         face_found_singleton = any(int(b.shape[1]) == 1 and int((b == 0).sum().item()) == 1 for b in plan.buckets)
         self.assertTrue(face_found_singleton, "Face token must stay 100% native 1:1 under sim_spatial_3d.")
+
+    def test_path_traversal_and_security_guards(self):
+        import h3_latent_4x_tools.helpers as helpers_mod
+        import h3_latent_4x_tools.fast_patch as fp_mod_h3
+        import h3_latent_4x_tools.refpack_nodes as rp_mod
+
+        # 1) _resolve_folder_file rejects path traversal and null bytes
+        with self.assertRaises(ValueError):
+            helpers_mod._resolve_folder_file("h3_probes", "../../etc/passwd")
+        with self.assertRaises(ValueError):
+            helpers_mod._resolve_folder_file("h3_probes", "probe.safetensors\x00.txt")
+
+        # 2) load_probe_calibrated blocks arbitrary direct paths outside models/h3_probes by default
+        with tempfile.TemporaryDirectory() as outside_tmp:
+            outside_probe = Path(outside_tmp) / "outside_probe.safetensors"
+            fit_probes.save_probe_safetensors(outside_probe, F.normalize(torch.randn(64), dim=0), probe_kind="face")
+            self.assertIsNone(probes_mod.load_probe_calibrated(str(outside_probe), expected_dim=64))
+            self.assertIsNotNone(
+                probes_mod.load_probe_calibrated(str(outside_probe), expected_dim=64, allow_direct_path=True)
+            )
+            # 3) _resolve_refpack_path rejects traversal and arbitrary outside paths
+            self.assertIsNone(rp_mod._resolve_refpack_path("../../etc/passwd"))
+            self.assertIsNone(rp_mod._resolve_refpack_path(str(outside_probe)))
+
+        # 4) _mask_fingerprint distinguishes different boolean masks of identical numel and sum (no id() collision)
+        m1 = torch.tensor([True, False, True, False], dtype=torch.bool)
+        m2 = torch.tensor([False, True, False, True], dtype=torch.bool)
+        self.assertNotEqual(fp_mod_h3._mask_fingerprint(m1), fp_mod_h3._mask_fingerprint(m2))
 
 
 if __name__ == "__main__":

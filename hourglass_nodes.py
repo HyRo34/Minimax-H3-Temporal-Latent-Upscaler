@@ -255,8 +255,8 @@ class TemporalHourglassEngine:
                 try:
                     x0_est = vid_x.detach().cpu().float() - sigma * out_vid.detach().cpu().float()
                     x0_fp = _probes.latent_fingerprint(x0_est) or x0_fp
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.debug("[MiniMaxH3TemporalHourglass] x0 fingerprint fallback: %s", exc)
             _probes.store_pass1_probes(
                 x0_fp,
                 face_map=call_state.captured_face,

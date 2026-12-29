@@ -16,7 +16,6 @@ from comfy_api.latest import io
 from . import timeline as _timeline
 from .helpers import (
     CATEGORY,
-    SPATIAL_MODELS,
     TEMPORAL_MODELS,
     _audio,
     _estimate_pass2_tokens,
@@ -973,113 +972,6 @@ class MiniMaxH3UpscaleSchedule(io.ComfyNode):
         return io.NodeOutput(tail)
 
 
-def _dmad_blend_renoise(denoised, noise, sigma_next, s_noise=1.0):
-    w_den = 1.0 - float(sigma_next)
-    w_noi = float(sigma_next) * float(s_noise)
-    if isinstance(denoised, NestedTensor):
-        return NestedTensor([d * w_den + n * w_noi for d, n in zip(denoised.unbind(), noise.unbind())])
-    return denoised * w_den + noise * w_noi
-
-
-def _dmad_euler_step(x, denoised, sigma, sigma_next):
-    sig = float(sigma)
-    if sig <= 1e-8:
-        return denoised
-    ratio = (float(sigma_next) - sig) / sig
-    if isinstance(x, NestedTensor):
-        return NestedTensor([xi + (xi - di) * ratio for xi, di in zip(x.unbind(), denoised.unbind())])
-    return x + (x - denoised) * ratio
-
-
-def _dmad_randn_like(x, generator):
-    if isinstance(x, NestedTensor):
-        return NestedTensor([
-            torch.randn(p.shape, dtype=torch.float32, device="cpu", generator=generator).to(device=p.device, dtype=p.dtype)
-            for p in x.unbind()
-        ])
-    return torch.randn(x.shape, dtype=torch.float32, device="cpu", generator=generator).to(device=x.device, dtype=x.dtype)
-
-
-def _sample_dmad_renoise(model, x, sigmas, extra_args=None, callback=None, disable=None, s_noise=1.0, renoise_min_sigma=0.0):
-    """Stochastic x0 re-noise sampler matching DMAD / DMD2 distilled MiniMax H3 training."""
-    from comfy.utils import model_trange as trange
-
-    extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
-    gen = torch.Generator(device="cpu").manual_seed(int(seed) + 1337) if seed is not None else None
-    ref = x.unbind()[0] if isinstance(x, NestedTensor) else x
-    s_in = ref.new_ones([ref.shape[0]])
-    total_steps = len(sigmas) - 1
-    if total_steps <= 0:
-        return x
-    min_sig = float(renoise_min_sigma or 0.0)
-    for i in trange(total_steps, disable=disable):
-        sigma = sigmas[i]
-        sigma_next = sigmas[i + 1]
-        denoised = model(x, sigma * s_in, **extra_args)
-        if callback is not None:
-            callback({"x": x, "i": i, "sigma": sigma, "sigma_hat": sigma, "denoised": denoised})
-        if float(sigma_next) == 0.0:
-            x = denoised
-        elif min_sig > 0.0 and float(sigma_next) < min_sig:
-            x = _dmad_euler_step(x, denoised, sigma, sigma_next)
-        else:
-            eps = _dmad_randn_like(denoised, gen)
-            x = _dmad_blend_renoise(denoised, eps, float(sigma_next), s_noise=s_noise)
-    return x
-
-
-class MiniMaxH3DMADReNoiseSampler(io.ComfyNode):
-    """Few-step stochastic x0 re-noise sampler for DMAD / DMD2 distilled MiniMax H3 models."""
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="MiniMaxH3DMADReNoiseSampler",
-            display_name="MiniMax H3 DMAD Re-Noise Sampler",
-            category=CATEGORY,
-            description=(
-                "Stochastic x0 re-noise sampler matching DMAD / DMD2 distillation training. "
-                "Re-noises predicted x0 with fresh Gaussian noise between steps instead of ODE Euler, "
-                "unlocking crisp 5-6 step Pass 1 (~40-50% faster than 8-step beta) and sharper 2-step Pass 2."
-            ),
-            inputs=[
-                io.Float.Input(
-                    "s_noise",
-                    default=1.0,
-                    min=0.0,
-                    max=2.0,
-                    step=0.05,
-                    tooltip="Fresh re-noise scale between steps (1.0 matches DMAD/DMD2 training).",
-                ),
-                io.Float.Input(
-                    "renoise_min_sigma",
-                    default=0.0,
-                    min=0.0,
-                    max=0.98,
-                    step=0.02,
-                    optional=True,
-                    tooltip="0.0 = pure stochastic DMAD re-noise (default for Pass 2 & Pika Flex). Set 0.78-0.85 for hybrid Pass 1 (stochastic layout energy early, clean deterministic Euler late).",
-                ),
-            ],
-            outputs=[
-                io.Sampler.Output(display_name="SAMPLER"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, s_noise=1.0, renoise_min_sigma=0.0):
-        import comfy.samplers as comfy_samplers
-
-        return io.NodeOutput(
-            comfy_samplers.KSAMPLER(
-                _sample_dmad_renoise,
-                extra_options={"s_noise": float(s_noise), "renoise_min_sigma": float(renoise_min_sigma or 0.0)},
-                inpaint_options={},
-            )
-        )
-
-
 def _slice_h3_conditioning_for_crop(conditioning, f0, f1, a0, a1):
     """Rebase minimax_keyframes video/audio guides to [f0, f1) / [a0, a1) without mutating inputs."""
     out_cond = []
@@ -1692,44 +1584,3 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
                     model_management.unload_model_and_clones(_p)
             model_management.soft_empty_cache()
 
-
-class MiniMaxH3TaoMateUpsamplerLoader(io.ComfyNode):
-    """Load H3-Causal-Upsampler, TaoMate-RefVSR-upsampler, or standard LBH 3D as a native LATENT_UPSCALE_MODEL."""
-
-    @classmethod
-    def define_schema(cls):
-        names = folder_paths.get_filename_list(SPATIAL_MODELS) if SPATIAL_MODELS in folder_paths.folder_names_and_paths else []
-        models = [name for name in names if name.lower().endswith(".safetensors")]
-        default_name = next(
-            (m for m in models if "causal" in m.lower()),
-            next((m for m in models if "taomate" in m.lower()), models[0] if models else "none"),
-        )
-        return io.Schema(
-            node_id="MiniMaxH3TaoMateUpsamplerLoader",
-            display_name="MiniMax H3 Spatial Upsampler Loader (H3-Causal / TaoMate / LBH)",
-            category=CATEGORY,
-            description=(
-                "Loads H3-Causal-Upsampler (single-normalized streaming causal upsampler), TaoMate-RefVSR-upsampler.safetensors "
-                "(512-ch spatial residual), or a standard MiniMax H3 3D latent upscaler as a LATENT_UPSCALE_MODEL compatible "
-                "with native MiniMaxH3LatentUpscaleWithModel."
-            ),
-            inputs=[
-                io.Combo.Input(
-                    "model_name",
-                    options=models or ["none"],
-                    default=default_name,
-                    tooltip="Spatial upscaler in models/latent_upscale_models/ (e.g. H3-Causal-Upsampler/model.safetensors, TaoMate-RefVSR-upsampler.safetensors, or minimax_h3_latent_upscaler_3d_fp16.safetensors).",
-                ),
-            ],
-            outputs=[
-                io.LatentUpscaleModel.Output(display_name="upscale_model"),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, model_name):
-        from .temporal_checkpoint import load_resizer
-
-        path = _resolve_folder_file(SPATIAL_MODELS, model_name)
-        patcher, _, _ = load_resizer(path)
-        return io.NodeOutput(patcher)

@@ -5,7 +5,6 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
@@ -664,8 +663,12 @@ class MiniMaxH3FaceROICrop(io.ComfyNode):
             yolo_path = None
             try:
                 bbox_dir = Path(folder_paths.models_dir) / "ultralytics" / "bbox"
-                if yolo_model and yolo_model != "auto" and (bbox_dir / yolo_model).is_file():
-                    yolo_path = str(bbox_dir / yolo_model)
+                if yolo_model and yolo_model != "auto":
+                    y_str = str(yolo_model).strip()
+                    if "\x00" not in y_str and "/" not in y_str and "\\" not in y_str and ".." not in y_str:
+                        cand_yolo = (bbox_dir / y_str).resolve()
+                        if cand_yolo.is_file() and cand_yolo.is_relative_to(bbox_dir.resolve()):
+                            yolo_path = str(cand_yolo)
                 elif bbox_dir.is_dir():
                     cands = [p for p in sorted(bbox_dir.glob("*.pt")) if "face" in p.name.lower()]
                     if cands:

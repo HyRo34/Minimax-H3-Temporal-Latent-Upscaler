@@ -60,13 +60,26 @@ def _list_refpack_files():
 def _resolve_refpack_path(selection):
     if not selection or selection.startswith("("):
         return None
+    raw = str(selection).strip()
+    if "\x00" in raw or ".." in Path(raw.replace("\\", "/")).parts:
+        logging.warning("[MiniMaxH3 RefPack] Rejected unsafe refpack path: %r", raw)
+        return None
+    allowed_dirs = [d.resolve() for d in _refpack_dirs()]
+
+    def _is_safe(p):
+        try:
+            rp = p.resolve()
+            return rp.is_file() and any(rp.is_relative_to(ad) for ad in allowed_dirs)
+        except (OSError, ValueError):
+            return False
+
     base = Path(folder_paths.models_dir)
-    cand = base / selection
-    if cand.exists():
+    cand = base / raw
+    if _is_safe(cand):
         return cand
     for d in _refpack_dirs():
-        c2 = d / selection
-        if c2.exists():
+        c2 = d / raw
+        if _is_safe(c2):
             return c2
     return None
 
@@ -401,10 +414,13 @@ class MiniMaxH3RefPackEncode(io.ComfyNode):
 
         saved_msg = ""
         if save_to_disk:
-            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(pack_name).strip() or "refpack")
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(pack_name).strip() or "refpack").strip("._-") or "refpack"
             if not safe_name.endswith(".safetensors"):
                 safe_name += ".safetensors"
-            out_path = _primary_refpack_dir() / safe_name
+            primary_dir = _primary_refpack_dir()
+            out_path = primary_dir / safe_name
+            if not out_path.resolve().is_relative_to(primary_dir.resolve()):
+                raise ValueError(f"Unsafe RefPack filename: {pack_name!r}")
             if out_path.exists() and not overwrite:
                 saved_msg = f" | Disk exists (skipped overwrite): {out_path.name}"
             else:

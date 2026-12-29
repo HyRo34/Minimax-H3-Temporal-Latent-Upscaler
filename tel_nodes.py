@@ -62,7 +62,7 @@ def _install_qwen_tel_hooks():
             final_layer_norm_intermediate=True,
             dtype=None,
             position_ids=None,
-            embeds_info=[],
+            embeds_info=None,
             past_key_values=None,
             input_ids=None,
             deepstack_embeds=None,
@@ -70,6 +70,8 @@ def _install_qwen_tel_hooks():
             decode_buffers=None,
             freqs_cis=None,
         ):
+            if embeds_info is None:
+                embeds_info = []
             cfg = getattr(_TEL_LOCAL, "cfg", None)
             if (
                 cfg is None

@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 99,
-  "last_link_id": 120,
+  "last_node_id": 100,
+  "last_link_id": 121,
   "nodes": [
     {
       "id": 1,
@@ -877,166 +877,35 @@
     },
     {
       "id": 80,
-      "type": "VHS_LoadVideo",
+      "type": "LoadVideo",
       "pos": [
         540,
         1165
       ],
       "size": [
         310,
-        270
+        140
       ],
       "flags": {},
-      "order": 14,
+      "order": 100,
       "mode": 4,
-      "inputs": [
-        {
-          "localized_name": "meta_batch",
-          "name": "meta_batch",
-          "shape": 7,
-          "type": "VHS_BatchManager",
-          "link": null
-        },
-        {
-          "localized_name": "vae",
-          "name": "vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": null
-        },
-        {
-          "localized_name": "video",
-          "name": "video",
-          "type": "COMBO",
-          "widget": {
-            "name": "video"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "force_rate",
-          "name": "force_rate",
-          "type": "FLOAT",
-          "widget": {
-            "name": "force_rate"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "custom_width",
-          "name": "custom_width",
-          "type": "INT",
-          "widget": {
-            "name": "custom_width"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "custom_height",
-          "name": "custom_height",
-          "type": "INT",
-          "widget": {
-            "name": "custom_height"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "frame_load_cap",
-          "name": "frame_load_cap",
-          "type": "INT",
-          "widget": {
-            "name": "frame_load_cap"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "skip_first_frames",
-          "name": "skip_first_frames",
-          "type": "INT",
-          "widget": {
-            "name": "skip_first_frames"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "select_every_nth",
-          "name": "select_every_nth",
-          "type": "INT",
-          "widget": {
-            "name": "select_every_nth"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "format",
-          "name": "format",
-          "type": "COMBO",
-          "widget": {
-            "name": "format"
-          },
-          "link": null,
-          "shape": 7
-        }
-      ],
+      "inputs": [],
       "outputs": [
         {
-          "localized_name": "IMAGE",
-          "name": "IMAGE",
-          "type": "IMAGE",
+          "name": "VIDEO",
+          "type": "VIDEO",
           "links": [
-            24
+            121
           ]
-        },
-        {
-          "localized_name": "frame_count",
-          "name": "frame_count",
-          "type": "INT",
-          "links": []
-        },
-        {
-          "localized_name": "audio",
-          "name": "audio",
-          "type": "AUDIO",
-          "links": [
-            25
-          ]
-        },
-        {
-          "localized_name": "video_info",
-          "name": "video_info",
-          "type": "VHS_VIDEOINFO",
-          "links": []
         }
       ],
-      "title": "Ref Video (<Video 1> \u00b7 480p)",
+      "title": "Ref Video (<Video 1> \u00b7 Native LoadVideo)",
       "properties": {
-        "Node name for S&R": "VHS_LoadVideo"
+        "Node name for S&R": "LoadVideo"
       },
-      "widgets_values": {
-        "video": "",
-        "force_rate": 24,
-        "custom_width": 832,
-        "custom_height": 480,
-        "frame_load_cap": 124,
-        "skip_first_frames": 0,
-        "select_every_nth": 1,
-        "format": "None",
-        "videopreview": {
-          "hidden": true,
-          "paused": false,
-          "params": {
-            "filename": "character_swap_00015_.mp4",
-            "type": "input",
-            "format": "video/mp4",
-            "force_rate": 24,
-            "custom_width": 832,
-            "custom_height": 480,
-            "frame_load_cap": 124,
-            "skip_first_frames": 0,
-            "select_every_nth": 1
-          }
-        }
-      }
+      "widgets_values": [
+        ""
+      ]
     },
     {
       "id": 16,
@@ -4168,6 +4037,54 @@
       ],
       "color": "#232",
       "bgcolor": "#353"
+    },
+    {
+      "id": 100,
+      "type": "GetVideoComponents",
+      "pos": [
+        540,
+        1325
+      ],
+      "size": [
+        310,
+        100
+      ],
+      "flags": {},
+      "order": 106,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 121
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [
+            24
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [
+            25
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": []
+        }
+      ],
+      "title": "INTERNAL \u2014 Ref Video Components (Native)",
+      "properties": {
+        "Node name for S&R": "GetVideoComponents"
+      },
+      "widgets_values": []
     }
   ],
   "links": [
@@ -4357,7 +4274,7 @@
     ],
     [
       24,
-      80,
+      100,
       0,
       19,
       13,
@@ -4365,8 +4282,8 @@
     ],
     [
       25,
-      80,
-      2,
+      100,
+      1,
       19,
       16,
       "AUDIO"
@@ -4978,6 +4895,14 @@
       99,
       0,
       "MODEL"
+    ],
+    [
+      121,
+      80,
+      0,
+      100,
+      0,
+      "VIDEO"
     ]
   ],
   "groups": [

@@ -1,6 +1,8 @@
 """Zero-reload MiniMax H3 runtime optimizations: Diffusion Cache, Spark/Sol/SLA Attention, OOM Guard, and Ref Pruning."""
+from collections import OrderedDict
 import copy
 import gc
+import hashlib
 import logging
 import math
 import os
@@ -25,7 +27,7 @@ from .bypass_lora import (
     _is_zero_noise_tensor,
 )
 
-_H3_PRUNED_LAYOUT_CACHE = {}
+_H3_PRUNED_LAYOUT_CACHE = OrderedDict()
 
 
 class _H3SequentialContextHandler(comfy.context_windows.IndexListContextHandler):
@@ -426,6 +428,13 @@ def _install_h3_ref_prune_patch():
         logging.warning("[MiniMaxH3RefPrune] Failed to install _cond_video_rows patch: %s", exc)
 
 
+def _mask_fingerprint(mask):
+    if mask is None:
+        return None
+    m_cpu = mask.detach().to(device="cpu", dtype=torch.bool).contiguous()
+    return (int(m_cpu.numel()), int(m_cpu.sum().item()), hashlib.sha1(m_cpu.numpy().tobytes()).hexdigest()[:16])
+
+
 def _compact_h3_layout_with_masks(orig_layout, refs):
     """Return a compacted PackedLayout keeping exact 3D RoPE position_ids for surviving ref tokens."""
     ref_img_masks = []
@@ -439,10 +448,11 @@ def _compact_h3_layout_with_masks(orig_layout, refs):
     cache_key = (
         orig_layout.signature,
         tuple(orig_layout.segments),
-        tuple((id(m), int(m.numel()), int(m.sum().item())) if m is not None else None for m in ref_img_masks),
+        tuple(_mask_fingerprint(m) for m in ref_img_masks),
     )
     cached = _H3_PRUNED_LAYOUT_CACHE.get(cache_key)
     if cached is not None:
+        _H3_PRUNED_LAYOUT_CACHE.move_to_end(cache_key)
         return cached
 
     keep_seq = torch.ones(orig_layout.seq_len, dtype=torch.bool)
@@ -478,9 +488,10 @@ def _compact_h3_layout_with_masks(orig_layout, refs):
     new_layout.img_update = torch.cat(img_update) if img_update else torch.zeros(0, dtype=torch.bool)
     new_layout.audio_pos = torch.cat(audio_pos)
     new_layout.audio_update = torch.cat(audio_update)
-    if len(_H3_PRUNED_LAYOUT_CACHE) >= 8:
-        _H3_PRUNED_LAYOUT_CACHE.pop(next(iter(_H3_PRUNED_LAYOUT_CACHE)))
     _H3_PRUNED_LAYOUT_CACHE[cache_key] = new_layout
+    _H3_PRUNED_LAYOUT_CACHE.move_to_end(cache_key)
+    while len(_H3_PRUNED_LAYOUT_CACHE) > 8:
+        _H3_PRUNED_LAYOUT_CACHE.popitem(last=False)
     return new_layout
 
 
@@ -1012,7 +1023,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         # Continuous-ODE step-gated ref drop + 3D-RoPE-preserving reference token pruning:
         # 1) Strips video refs tagged with ic_drop_sigma or ref_drop_sigma once sigma <= drop_at.
         # 2) Compacts layout & cond_video_latents for refs carrying keep_mask while preserving exact (t,h,w) RoPE.
-        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options={}, minimax_payload=None, **kwargs):
+        def _h3_ic_step_drop(executor, x, timestep, context, transformer_options=None, minimax_payload=None, **kwargs):
+            if transformer_options is None:
+                transformer_options = {}
             payload = minimax_payload
             if isinstance(payload, dict) and payload.get("refs"):
                 sigma_v = float(timestep.flatten()[0].item()) / 1000.0

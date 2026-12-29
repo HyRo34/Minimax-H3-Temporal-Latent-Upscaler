@@ -48,17 +48,22 @@ def latent_fingerprint(video: torch.Tensor | None) -> str:
 def load_probe_calibrated(
     probe_name: str,
     expected_dim: int = H3_HIDDEN_SIZE,
+    allow_direct_path: bool = False,
 ) -> tuple[torch.Tensor, int, float, float] | None:
     """Load a cached 1D linear probe `(direction, block_index, scale, bias)` from `models/h3_probes/`."""
     name = str(probe_name or "").strip()
     if not name or name.lower() in ("none", "(none)", "off"):
         return None
-    path = Path(name)
-    if not path.is_file():
-        try:
-            path = Path(_resolve_folder_file(PROBE_MODELS, name))
-        except FileNotFoundError:
-            logging.warning("[MiniMaxH3Probes] Probe file not found: %s (continuing without probe).", name)
+    path = None
+    try:
+        path = Path(_resolve_folder_file(PROBE_MODELS, name))
+    except (FileNotFoundError, ValueError):
+        if allow_direct_path:
+            direct = Path(name)
+            if direct.is_file():
+                path = direct
+        if path is None:
+            logging.warning("[MiniMaxH3Probes] Probe file not found or rejected: %s (continuing without probe).", name)
             return None
     key = str(path.resolve())
     mtime = path.stat().st_mtime
@@ -109,9 +114,13 @@ def load_probe_calibrated(
     return vec, blk, scale, bias
 
 
-def load_probe_direction(probe_name: str, expected_dim: int = H3_HIDDEN_SIZE) -> tuple[torch.Tensor, int] | None:
+def load_probe_direction(
+    probe_name: str,
+    expected_dim: int = H3_HIDDEN_SIZE,
+    allow_direct_path: bool = False,
+) -> tuple[torch.Tensor, int] | None:
     """Load a cached 1D linear probe direction tensor and target block index from `models/h3_probes/`."""
-    loaded = load_probe_calibrated(probe_name, expected_dim=expected_dim)
+    loaded = load_probe_calibrated(probe_name, expected_dim=expected_dim, allow_direct_path=allow_direct_path)
     if loaded is None:
         return None
     return loaded[0], loaded[1]

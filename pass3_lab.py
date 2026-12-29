@@ -396,7 +396,9 @@ def _install_pass3_opt_hooks() -> None:
     if not getattr(DiTBlock, "_h3_pass3_opt_patched", False):
         _orig_block_fwd = DiTBlock.forward
 
-        def _opt_dit_block_forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
+        def _opt_dit_block_forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options=None, attention=None):
+            if transformer_options is None:
+                transformer_options = {}
             ctx = (transformer_options or {}).get(PASS3_OPT_CTX_KEY)
             if ctx is None:
                 return _orig_block_fwd(self, x, t_emb, mod_segments, rope_freqs, transformer_options=transformer_options, attention=attention)
@@ -659,7 +661,9 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
         if streamed_on:
             patched.model_options.setdefault("transformer_options", {})[PASS3_STREAMED_MULT_KEY] = float(streamed_budget_mult)
 
-        def _dm_wrapper(executor, x, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
+        def _dm_wrapper(executor, x, timestep, context, transformer_options=None, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
+            if transformer_options is None:
+                transformer_options = {}
             pass_id, _ = _bypass_lora._get_active_pass_context()
             if pass_id != 3:
                 return executor(
