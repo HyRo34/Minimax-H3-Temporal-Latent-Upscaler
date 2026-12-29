@@ -504,8 +504,8 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 report += f"\n{spatial_note}"
 
         if use_decoupled_spatial:
-            shared_resizer = load_resizer(spatial_path, device)
             exp_vid, exp_aud = output["samples"].unbind()
+            shared_resizer = load_resizer(spatial_path, device)
             upscaled_vid = expand_video(
                 exp_vid, exp_vid.shape[2], 1.0, spatial_path, device, _timeline,
                 spatial_scale=spatial_scale, target_hw=target_hw, loaded=shared_resizer,

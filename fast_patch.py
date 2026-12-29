@@ -605,6 +605,10 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                     n = x.shape[0]
                     if n <= 8192:
                         return _orig_mlp_fwd(self, x)
+                    if not torch.is_grad_enabled():
+                        for i in range(0, n, 4096):
+                            x[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
+                        return x
                     out = torch.empty_like(x)
                     for i in range(0, n, 4096):
                         out[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
@@ -780,6 +784,11 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         has_active_lora = active_lora_gb > 0.01
                         dense_budget = int(28_000 * vram_scale)
                         full_ctx_budget = int((56_000 if has_active_lora else 60_000) * vram_scale)
+                        stream_mult = float(
+                            guider.model_options.get("transformer_options", {}).get("_h3_streamed_low_vram_budget_mult", 1.0)
+                        )
+                        if is_refine and pass_id == 3 and stream_mult > 1.01:
+                            full_ctx_budget = int(full_ctx_budget * stream_mult)
                         hg_cfg = guider.model_options.get("transformer_options", {}).get("_h3_temporal_hourglass_cfg")
                         hg_active_refine = (
                             is_refine
@@ -900,6 +909,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
                             win_budget = int((52_000 if has_active_lora else 56_000) * vram_scale)
+                            if is_refine and pass_id == 3 and stream_mult > 1.01:
+                                win_budget = int(win_budget * stream_mult)
                             if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
                                 win_budget = int(win_budget * 1.15)
                             avail_tok = max(12_000, win_budget - static_ref_tok)

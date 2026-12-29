@@ -332,7 +332,7 @@ class TemporalHourglassEngine:
             diff_map=sliced["diff_map"],
             face_map=face_map,
             smear_map=smear_map,
-            fine_hidden=h[va:vb] if self.mode == "anisotropic_3d" else None,
+            fine_hidden=h[va:vb] if self.mode in ("anisotropic_3d", "sim_spatial_3d", "sim_spatial_3d_strong") else None,
             mask_rows=mask_rows,
             motion_keep_percent=self.motion_keep_percent,
             face_keep_percent=self.face_keep_percent,
@@ -454,8 +454,10 @@ class TemporalHourglassEngine:
                     h_in = torch.cat((h[:va], merged_in), dim=0)
 
                     state.active_plan = plan
-                    state.fine = fine
-                    state.merged_in = merged_in
+                    # Offload residual anchors to CPU RAM on >50K single-window sequences to free ~1.85 GB GPU VRAM.
+                    offload_res = int(fine.shape[0]) > 50_000 and fine.device.type == "cuda"
+                    state.fine = fine.to("cpu") if offload_res else fine
+                    state.merged_in = merged_in.to("cpu") if offload_res else merged_in
                     state.va = int(va)
                     state.mod_segments = mod_segments
                     state.rope_freqs = rope_freqs
@@ -520,7 +522,9 @@ class TemporalHourglassEngine:
 
             if block_index == self.stop:
                 va = state.va
-                restored = state.active_plan.split_residual(state.fine, state.merged_in, h_out[va:])
+                fine_dev = state.fine.to(h_out.device) if state.fine.device != h_out.device else state.fine
+                merged_in_dev = state.merged_in.to(h_out.device) if state.merged_in.device != h_out.device else state.merged_in
+                restored = state.active_plan.split_residual(fine_dev, merged_in_dev, h_out[va:])
                 h_out = torch.cat((h_out[:va], restored), dim=0)
                 state.active_plan = None
                 state.fine = None
@@ -541,6 +545,8 @@ class MiniMaxH3TemporalHourglass(io.ComfyNode):
         "temporal_phase_pure",
         "temporal_cross_block",
         "anisotropic_3d",
+        "sim_spatial_3d",
+        "sim_spatial_3d_strong",
         "temporal_light_kv",
     ]
     PASS_SCOPES = [

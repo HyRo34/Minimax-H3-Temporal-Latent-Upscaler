@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
+import logging
 import math
 from typing import Sequence
 
@@ -216,18 +217,32 @@ def _topk_mask_per_frame(
 
 def _spatial_detail_score(fine: torch.Tensor, t_steps: int, rows: int, cols: int) -> torch.Tensor:
     """Estimate per-cell local spatial detail `[T, rows, cols]` directly from Block-3 hidden features."""
-    feat = fine.detach().float().view(t_steps, rows, cols, -1)
-    # Local 4-neighbor feature difference captures ink lines, text, and crisp boundaries cheaply.
-    dx = (feat[:, :, 1:, :] - feat[:, :, :-1, :]).pow(2).mean(dim=-1).sqrt()
-    dy = (feat[:, 1:, :, :] - feat[:, :-1, :, :]).pow(2).mean(dim=-1).sqrt()
+    feat = fine.detach().view(t_steps, rows, cols, -1)
     score = torch.zeros((t_steps, rows, cols), dtype=torch.float32, device=fine.device)
-    if cols > 1:
-        score[:, :, :-1] += dx
-        score[:, :, 1:] += dx
-    if rows > 1:
-        score[:, :-1, :] += dy
-        score[:, 1:, :] += dy
+    for ti in range(t_steps):
+        fr = feat[ti].float()
+        if cols > 1:
+            dx = (fr[:, 1:, :] - fr[:, :-1, :]).pow(2).mean(dim=-1).sqrt()
+            score[ti, :, :-1] += dx
+            score[ti, :, 1:] += dx
+        if rows > 1:
+            dy = (fr[1:, :, :] - fr[:-1, :, :]).pow(2).mean(dim=-1).sqrt()
+            score[ti, :-1, :] += dy
+            score[ti, 1:, :] += dy
     return score
+
+
+def _spatial_quad_min_cosine(fine_hidden: torch.Tensor, t_steps: int, rows: int, cols: int) -> torch.Tensor:
+    """Compute per-2x2-quad minimum cosine similarity to quad mean `[T, R//2, C//2]` in streamed per-frame chunks."""
+    r2, c2 = rows // 2, cols // 2
+    out = torch.empty((t_steps, r2, c2), dtype=torch.float32, device=fine_hidden.device)
+    h_grid = fine_hidden.detach().view(t_steps, rows, cols, -1)
+    for ti in range(t_steps):
+        fr = h_grid[ti].float().view(r2, 2, c2, 2, -1)
+        u = F.normalize(fr, dim=-1, eps=1e-6)
+        mean_dir = F.normalize(u.mean(dim=(1, 3), keepdim=True), dim=-1, eps=1e-6)
+        out[ti] = (u * mean_dir).sum(dim=-1).amin(dim=(1, 3))
+    return out
 
 
 def _identify_frozen_tokens(
@@ -539,6 +554,71 @@ def build_spatiotemporal_plan(
                     cand = _spatial_cell_indices(t, rr, cc, r_n, c_n)
                     if _append_homogeneous_groups(group_lists, assigned, cand, mask_rows_flat) > 0:
                         spatial_used = True
+
+    elif mode in ("sim_spatial_3d", "sim_spatial_3d_strong"):
+        # Cosine-similarity-gated 2x2 spatial merging + phase-pure temporal merge:
+        # Merges smooth homogeneous 2x2 quads (bokeh, shadow, flat cel fill, sky) even on moving cameras
+        # while keeping faces, smear cells, and top-35% high-edge cells 100% native 1:1.
+        # Because Pass-3 Block-4 features contain sigma=0.64 Gaussian noise, use an adaptive
+        # frame-relative cosine quantile capped by a clean-feature ceiling (0.95 / 0.92) and floor.
+        sim_ceil = 0.92 if mode == "sim_spatial_3d_strong" else 0.95
+        sim_floor = 0.45 if mode == "sim_spatial_3d_strong" else 0.55
+        sim_q = 0.55 if mode == "sim_spatial_3d_strong" else 0.72
+        face_or_smear = torch.zeros((t_n, r_n, c_n), dtype=torch.bool, device=device)
+        if face_map is not None:
+            fm = _topk_mask_per_frame(face_map.to(device=device), face_keep_percent, min_score=0.0)
+            if fm is not None:
+                face_or_smear |= _dilate_bool_2d(fm, 1)
+        if smear_map is not None:
+            sm = _topk_mask_per_frame(smear_map.to(device=device), smear_keep_percent, min_score=0.0)
+            if sm is not None:
+                face_or_smear |= _dilate_bool_2d(sm, 1)
+
+        if can_spatial and fine_hidden is not None:
+            d_score = _spatial_detail_score(fine_hidden, t_n, r_n, c_n)
+            detail_mask = _topk_mask_per_frame(d_score, 35.0)
+            quad_cos = _spatial_quad_min_cosine(fine_hidden, t_n, r_n, c_n)
+            q_flat = quad_cos.reshape(-1)
+            if q_flat.numel() > 0:
+                p50 = float(torch.quantile(q_flat, 0.50).item())
+                p75 = float(torch.quantile(q_flat, 0.75).item())
+                p90 = float(torch.quantile(q_flat, 0.90).item())
+                logging.info(
+                    "[MiniMaxH3TemporalHourglass] %s quad_cos stats: p50=%.3f p75=%.3f p90=%.3f (q=%.2f floor=%.2f ceil=%.2f)",
+                    mode, p50, p75, p90, sim_q, sim_floor, sim_ceil,
+                )
+            for t in range(t_n):
+                ok_cell = (~face_or_smear[t]) & (~detail_mask[t]) & (~assigned[t])
+                cand_quad = ok_cell.view(r_n // 2, 2, c_n // 2, 2).all(dim=(1, 3))
+                if bool(cand_quad.any()):
+                    frame_q = float(torch.quantile(quad_cos[t].reshape(-1), sim_q).item())
+                    eff_thresh = min(sim_ceil, max(sim_floor, frame_q))
+                    ok_quad = cand_quad & (quad_cos[t] >= eff_thresh)
+                else:
+                    ok_quad = cand_quad
+                if bool(ok_quad.any()):
+                    rr, cc = ok_quad.nonzero(as_tuple=True)
+                    cand = _spatial_cell_indices(t, rr, cc, r_n, c_n)
+                    if _append_homogeneous_groups(group_lists, assigned, cand, mask_rows_flat) > 0:
+                        spatial_used = True
+
+        # Also run phase-pure temporal merge on remaining static dilated k1..k4 cells.
+        t = 0
+        while t < t_n:
+            if (glob_t[t] % 5 == 1) and (t + 3 < t_n) and all(glob_t[t + k] == glob_t[t] + k for k in range(4)):
+                d_min = min(dil_t[t + k] for k in range(4))
+                no_pan = not bool(pan_t[t:t + 4].any())
+                if d_min >= 2 and no_pan:
+                    step_groups = [[t, t + 1, t + 2, t + 3]] if d_min >= 3 else [[t, t + 1], [t + 2, t + 3]]
+                    for ts in step_groups:
+                        ok = (~keep_native[ts].any(dim=0)) & (~assigned[ts].any(dim=0))
+                        if bool(ok.any()):
+                            cells = ok.reshape(-1).nonzero(as_tuple=False).squeeze(1)
+                            cand = torch.stack([cells + ti * rc for ti in ts], dim=1)
+                            _append_homogeneous_groups(group_lists, assigned, cand, mask_rows_flat)
+                    t += 4
+                    continue
+            t += 1
 
     else:
         # Default Mode A (`temporal_phase_pure` and `temporal_light_kv`):

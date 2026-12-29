@@ -46,6 +46,7 @@ from .helpers import (
     TEMPORAL_MODELS,
 )
 from .hourglass_nodes import MiniMaxH3TemporalHourglass
+from .pass3_lab import MiniMaxH3Pass3Optimizer
 from .ramp_nodes import MiniMaxH3RefAttention
 from .refpack_nodes import (
     MiniMaxH3RefPackCondition,
@@ -83,6 +84,7 @@ class MiniMaxH3TemporalUpscalerExtension(ComfyExtension):
             MiniMaxH3TemporalVAEDecode,
             MiniMaxH3FastPatch,
             MiniMaxH3TemporalHourglass,
+            MiniMaxH3Pass3Optimizer,
             MiniMaxH3MultiBypassLoRA,
             MiniMaxH3ICUpscaleCondition,
             MiniMaxH3TaoMateUpsamplerLoader,

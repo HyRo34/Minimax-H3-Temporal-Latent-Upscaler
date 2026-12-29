@@ -687,6 +687,16 @@ class TestTemporalHourglass(unittest.TestCase):
                 self.assertAlmostEqual(float(fresca_nodes[0]["widgets_values"][2]), 1.0, places=4)
                 self.assertAlmostEqual(float(fresca_nodes[0]["widgets_values"][8]), 1.0, places=4)
                 self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 9)
+                opt_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3Optimizer"]
+                self.assertEqual(len(opt_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3Optimizer node")
+                self.assertEqual(len(opt_nodes[0]["widgets_values"]), 7)
+                self.assertTrue(opt_nodes[0]["widgets_values"][0])
+                self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][1]), 1.28, places=4)
+                self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][2]), 0.0, places=4)
+                self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][3]), 0.0, places=4)
+                self.assertEqual(int(opt_nodes[0]["widgets_values"][4]), 8)
+                self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][5]), 0.0, places=4)
+                self.assertEqual(int(opt_nodes[0]["widgets_values"][6]), 38)
                 self.assertEqual(nodes[49]["widgets_values"][0], "turbo_1step_hd_hero")
             for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:
                 self.assertIn(s_id, nodes)
@@ -862,10 +872,10 @@ class TestTemporalHourglass(unittest.TestCase):
             self.assertFalse(_is_causal(str(p_lbh2d)))
             self.assertTrue(_is_causal(str(p_causal)))
 
-        # Verify helpers.py ranking puts LBH 2D #1 for >2.05x (1080p) and H3-Causal #1 for <=2.05x (768p)
+        # Verify helpers.py ranking puts H3-Causal #1 at all scales (incl. 2.3x 1080p) while keeping LBH 2D recognized
         helpers_src = (Path(__file__).resolve().parent.parent / "helpers.py").read_text(encoding="utf-8")
         self.assertIn("2d_conv", helpers_src)
-        self.assertIn("high_scale", helpers_src)
+        self.assertIn("score = 9", helpers_src)
 
     def test_estimate_h3_tokens_counts_minimax_keyframes(self):
         bypass_mod = importlib.import_module("h3_latent_4x_tools.bypass_lora")
@@ -1165,6 +1175,91 @@ class TestTemporalHourglass(unittest.TestCase):
         ref_b, ref_c, hits = fr_mod._refine_boxes_with_yunet(dummy_frames, coarse, [0.8] * 4, yunet_path="/nonexistent.onnx")
         self.assertEqual(hits, 0)
         self.assertEqual(ref_b, coarse)
+
+    def test_pass3_optimizer_and_sim_spatial_primitives(self):
+        import types
+        import h3_latent_4x_tools.helpers as helpers_mod
+        import h3_latent_4x_tools.hourglass_groups as hg_groups
+        import h3_latent_4x_tools.pass3_lab as p3_mod
+
+        torch.manual_seed(77)
+        # 1) YaRN spatial HF RoPE ramp: band 0 scales to hf_scale, bands >= cutoff stay 1.0, text/audio/time untouched
+        ramp = p3_mod._yarn_hf_ramp(16, 8, 1.5, torch.device("cpu"))
+        self.assertAlmostEqual(float(ramp[0].item()), 1.5, places=5)
+        self.assertAlmostEqual(float(ramp[8].item()), 1.0, places=5)
+        self.assertAlmostEqual(float(ramp[15].item()), 1.0, places=5)
+        dummy_dm = types.SimpleNamespace(
+            rope=types.SimpleNamespace(inv_freq=torch.tensor([10000.0 ** (-k / 16.0) for k in range(16)], dtype=torch.float32))
+        )
+        layout = types.SimpleNamespace(segments=[(0, 4, "text"), (4, 8, "audio"), (8, 20, "video")])
+        pos = torch.randn(20, 3, dtype=torch.float64)
+        base_ang = p3_mod._apply_yarn_spatial_rope_scale(dummy_dm, pos, torch.device("cpu"), layout=layout, hf_scale=1.0, cutoff=8)
+        yarn_ang = p3_mod._apply_yarn_spatial_rope_scale(dummy_dm, pos, torch.device("cpu"), layout=layout, hf_scale=1.5, cutoff=8)
+        # Text, audio, and time axis (dims 0..15) must be bit-identical
+        self.assertTrue(torch.allclose(base_ang[:8], yarn_ang[:8], atol=1e-6))
+        self.assertTrue(torch.allclose(base_ang[:, :16], yarn_ang[:, :16], atol=1e-6))
+        # Spatial low-freq bands (k=8..15 -> indices 24..31 and 40..47) stay 1.0
+        self.assertTrue(torch.allclose(base_ang[8:, 24:32], yarn_ang[8:, 24:32], atol=1e-6))
+        # Spatial highest-freq band (k=0 -> indices 16 and 32) scaled by 1.5x
+        self.assertTrue(torch.allclose(base_ang[8:, 16] * 1.5, yarn_ang[8:, 16], atol=1e-5))
+
+        # 2) Sliced AdaLN helpers are bit-identical to full-sequence modulation (scalar & per-token row tensors)
+        n_tok, dim = 40, 32
+        x_full = torch.randn(n_tok, dim)
+        other = torch.randn(n_tok, dim)
+        shift = torch.randn(6, dim)
+        scale = torch.randn(6, dim)
+        gate = torch.randn(6, dim)
+        row_vec = torch.randint(0, 6, (28,))
+        segs = [(0, 12, 1), (12, 40, row_vec)]
+        ref_h = x_full.clone()
+        for a, b, r in segs:
+            ref_h[a:b] = ref_h[a:b] * (1.0 + scale[r]) + shift[r]
+        test_h = x_full.clone()
+        for i in range(0, n_tok, 7):
+            j = min(n_tok, i + 7)
+            p3_mod._mod_slice_scale_shift_inplace(test_h[i:j], shift, scale, segs, i, j)
+        self.assertTrue(torch.allclose(ref_h, test_h, atol=1e-6))
+
+        ref_x = x_full.clone()
+        for a, b, r in segs:
+            ref_x[a:b] = ref_x[a:b] + other[a:b] * gate[r]
+        test_x = x_full.clone()
+        for i in range(0, n_tok, 7):
+            j = min(n_tok, i + 7)
+            p3_mod._mod_slice_gate_inplace(test_x, gate, other[i:j], segs, i, j)
+        self.assertTrue(torch.allclose(ref_x, test_x, atol=1e-6))
+
+        # 3) APG velocity combine bounds norm growth cleanly
+        vb = torch.randn(16, 96)
+        vp = vb + torch.randn(16, 96) * 2.0
+        vg = p3_mod._apg_combine_velocity(vb, vp, weight=1.0, eta=0.15, max_ratio=0.35)
+        self.assertLessEqual(float((vg - vb).norm(dim=-1).div(vb.norm(dim=-1)).max().item()), 0.3501)
+
+        # 4) Uncond-text perturbation zeroes text segment only and leaves audio/video untouched
+        h_in = torch.randn(20, 32)
+        h_p = p3_mod._perturb_uncond_hidden(h_in, layout)
+        self.assertTrue(torch.allclose(h_p[:4], torch.zeros_like(h_p[:4])))
+        self.assertTrue(torch.allclose(h_p[4:], h_in[4:]))
+
+        # 5) Cosine-similarity-gated spatial merging compresses smooth quads while protecting textured quads & faces
+        T, R, C, D = 2, 8, 8, 32
+        fine = torch.randn(T, R, C, D)
+        # Make left half (cols 0..3) smooth homogeneous quads (identical vectors + tiny noise)
+        base_vec = torch.randn(1, 1, 1, D)
+        fine[:, :, :4, :] = base_vec + torch.randn(T, R, 4, D) * 0.02
+        face = torch.full((T, R, C), -3.0)
+        face[:, 0:2, 0:2] = 2.0  # protect top-left quad as a face!
+        plan = hg_groups.build_spatiotemporal_plan(
+            t_steps=T, rows=R, cols=C, mode="sim_spatial_3d",
+            token_dilations=[1] * T, token_pan=[True] * T, global_t_indices=list(range(T)),
+            device=torch.device("cpu"), fine_hidden=fine.reshape(-1, D), face_map=face,
+        )
+        self.assertTrue(plan.spatial_merged, "Smooth non-face quads should merge even during camera pan.")
+        self.assertLess(plan.merged_count, plan.native_count)
+        # Face cell (0, 0, 0) must remain singleton (group size 1)
+        face_found_singleton = any(int(b.shape[1]) == 1 and int((b == 0).sum().item()) == 1 for b in plan.buckets)
+        self.assertTrue(face_found_singleton, "Face token must stay 100% native 1:1 under sim_spatial_3d.")
 
 
 if __name__ == "__main__":

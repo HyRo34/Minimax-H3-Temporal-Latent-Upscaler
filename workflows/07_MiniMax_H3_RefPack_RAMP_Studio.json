@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 113,
-  "last_link_id": 145,
+  "last_node_id": 114,
+  "last_link_id": 146,
   "nodes": [
     {
       "id": 82,
@@ -4234,8 +4234,7 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            74,
-            76
+            146
           ]
         }
       ],
@@ -4256,6 +4255,51 @@
       ],
       "color": "#232",
       "bgcolor": "#353"
+    },
+    {
+      "id": 114,
+      "type": "MiniMaxH3Pass3Optimizer",
+      "pos": [
+        2360,
+        1170
+      ],
+      "size": [
+        420,
+        210
+      ],
+      "flags": {},
+      "order": 106,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 146
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            74,
+            76
+          ]
+        }
+      ],
+      "title": "Pass 3 Optimizer (Streamed 1.28x + YaRN RoPE + AttnTemp)",
+      "properties": {
+        "Node name for S&R": "MiniMaxH3Pass3Optimizer"
+      },
+      "widgets_values": [
+        true,
+        1.28,
+        0.0,
+        0.0,
+        8,
+        0.0,
+        38
+      ]
     }
   ],
   "links": [
@@ -4557,7 +4601,7 @@
     ],
     [
       74,
-      113,
+      114,
       0,
       49,
       0,
@@ -4573,7 +4617,7 @@
     ],
     [
       76,
-      113,
+      114,
       0,
       50,
       0,
@@ -5034,6 +5078,14 @@
       113,
       0,
       "MODEL"
+    ],
+    [
+      146,
+      113,
+      0,
+      114,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -5106,7 +5158,7 @@
         2340,
         15,
         410,
-        1130
+        1385
       ],
       "color": "#7a4444",
       "font_size": 24,
