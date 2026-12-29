@@ -3944,7 +3944,10 @@
           "name": "preserve_head_frames",
           "type": "INT",
           "shape": 7,
-          "link": 109
+          "link": 109,
+          "widget": {
+            "name": "preserve_head_frames"
+          }
         }
       ],
       "outputs": [
@@ -3973,6 +3976,8 @@
         "euler",
         "beta",
         0,
+        "fixed",
+        0,
         true
       ]
     },
@@ -3999,7 +4004,10 @@
         {
           "name": "overlap_frames",
           "type": "INT",
-          "link": 112
+          "link": 112,
+          "widget": {
+            "name": "overlap_frames"
+          }
         },
         {
           "name": "new_audio",
@@ -4046,6 +4054,7 @@
         "Node name for S&R": "MiniMaxH3SeamlessExtendStitch"
       },
       "widgets_values": [
+        0,
         "full_stitched_clip",
         true,
         4,
@@ -4097,7 +4106,8 @@
         0.18,
         0.55,
         0.0,
-        0
+        0,
+        "fixed"
       ]
     },
     {
@@ -4150,8 +4160,8 @@
         2,
         true,
         0.9,
-        "none",
-        "none",
+        "h3_face_block28_v1.safetensors",
+        "h3_smear_block28_v1.safetensors",
         0,
         1.0,
         0.5

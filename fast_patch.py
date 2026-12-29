@@ -887,7 +887,7 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                         model_management.current_loaded_models.pop(idx_m)
                                         unloaded_aux.append(cls_name or type(lm.model).__name__)
                                 if unloaded_aux:
-                                    stage_lbl = "Pass-3" if is_refine else "Pass-1"
+                                    stage_lbl = f"Pass-{pass_id}"
                                     logging.info(
                                         "[MiniMaxH3FastPatch] Auto-OOM Guard: unloaded auxiliary model(s) before %s: %s.",
                                         stage_lbl, ", ".join(unloaded_aux),

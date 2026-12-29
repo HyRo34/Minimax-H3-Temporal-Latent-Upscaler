@@ -649,8 +649,8 @@ class TestTemporalHourglass(unittest.TestCase):
     def test_workflows_06_07_08_integrity(self):
         wf_dir = REPO_ROOT / "workflows"
         for fname, expect_mode in [
-            ("06_MiniMax_H3_Ultra_V2.1.json", "off"),
-            ("07_MiniMax_H3_RefPack_RAMP_Studio.json", "off"),
+            ("06_MiniMax_H3_Ultra_V2.1.json", "temporal_phase_pure"),
+            ("07_MiniMax_H3_RefPack_RAMP_Studio.json", "temporal_phase_pure"),
             ("08_MiniMax_H3_Joint_HD_TemporalHourglass.json", "anisotropic_3d"),
         ]:
             wf = json.loads((wf_dir / fname).read_text(encoding="utf-8"))
@@ -659,6 +659,17 @@ class TestTemporalHourglass(unittest.TestCase):
             self.assertEqual(len(hg_nodes), 1, f"{fname}: expected 1 MiniMaxH3TemporalHourglass node")
             self.assertEqual(hg_nodes[0]["widgets_values"][0], expect_mode)
             self.assertEqual(len(hg_nodes[0]["widgets_values"]), 15)
+            self.assertEqual(hg_nodes[0]["widgets_values"][10], "h3_face_block28_v1.safetensors")
+            self.assertEqual(hg_nodes[0]["widgets_values"][11], "h3_smear_block28_v1.safetensors")
+            stitch_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3SeamlessExtendStitch"]
+            self.assertEqual(len(stitch_nodes), 1, f"{fname}: expected 1 MiniMaxH3SeamlessExtendStitch node")
+            self.assertEqual(len(stitch_nodes[0]["widgets_values"]), 6)
+            self.assertIn(stitch_nodes[0]["widgets_values"][1], ("extension_only (trimmed)", "full_stitched_clip"))
+            self.assertLessEqual(int(stitch_nodes[0]["widgets_values"][3]), 12)
+            ar_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3AudioRefine"]
+            self.assertEqual(len(ar_nodes), 1, f"{fname}: expected 1 MiniMaxH3AudioRefine node")
+            self.assertEqual(len(ar_nodes[0]["widgets_values"]), 10)
+            self.assertIsInstance(ar_nodes[0]["widgets_values"][8], int)
             crisp_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3CrispVAELoader"]
             self.assertEqual(len(crisp_nodes), 1, f"{fname}: expected 1 MiniMaxH3CrispVAELoader node")
             self.assertEqual(crisp_nodes[0]["widgets_values"][0], "minimax_h3_crispvae_enc_int8_convrot.safetensors")
