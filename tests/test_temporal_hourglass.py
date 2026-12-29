@@ -682,7 +682,10 @@ class TestTemporalHourglass(unittest.TestCase):
             if fname in ("06_MiniMax_H3_Ultra_V2.1.json", "07_MiniMax_H3_RefPack_RAMP_Studio.json"):
                 fresca_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3FreqAnchor"]
                 self.assertEqual(len(fresca_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3FreqAnchor node")
-                self.assertEqual(fresca_nodes[0]["widgets_values"][0], "freq_split")
+                self.assertEqual(fresca_nodes[0]["widgets_values"][0], "off")
+                self.assertAlmostEqual(float(fresca_nodes[0]["widgets_values"][1]), 1.0, places=4)
+                self.assertAlmostEqual(float(fresca_nodes[0]["widgets_values"][2]), 1.0, places=4)
+                self.assertAlmostEqual(float(fresca_nodes[0]["widgets_values"][8]), 1.0, places=4)
                 self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 9)
                 self.assertEqual(nodes[49]["widgets_values"][0], "turbo_1step_hd_hero")
             for lid, s_id, s_slot, d_id, d_slot, _ in wf["links"]:

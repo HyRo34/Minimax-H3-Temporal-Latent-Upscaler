@@ -622,7 +622,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`two_phase_piflow_5step` (2 pure Base `DopeRef` layout steps \u2192 3 native `Pi-H3 1.5` finish steps, `split_sigma=0.965`, zero overbake)) & Pass 2 (`auto_adaptive_4x`)**: 5-step Two-Phase `Base -> Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]`) + `FreSca + Spatial Sigma` (`low=0.50, high=1.15, temporal_stab=0.25, bg_sigma_scale=0.84` -> Hero/Faces `0.64` / Calm BG `0.54`, `<1s`, `0` graph breaks).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` (`Block-28 -> YuNet` ~3\u00d7 tight zoom) + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<200px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
+        "### Ultra V2.1 \u2014 TEL + Pi-H3 1.5 (4-Step) + V3 4\u00d7 De-Smear + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`). Uses less staged VRAM (`1593 MB` vs `1895 MB` Sol-H3), cuts highlight clipping (`1.24% -> 0.75%`), and boosts fine eyes/hair/ink/text clarity across 768p & 1080p with zero color drift.\n- **Text Encoder Looping (`TEL` ON, Node 90)**: Loops Qwen3-VL layers `27..30` 3\u00d7 (`preserve_rms=True`, `text_only`) with persistent **Vision Cache**.\n- **Pass 1 (`two_phase_piflow_5step` (2 pure Base `DopeRef` layout steps \u2192 3 native `Pi-H3 1.5` finish steps, `split_sigma=0.965`, zero overbake)) & Pass 2 (`auto_adaptive_4x`)**: 5-step Two-Phase `Base -> Pi-H3 1.5` (`euler`, `shift 12/3`) + V3 4\u00d7 adaptive De-Smear (auto-skips calm clips in `0` steps).\n- **Pass 3 HD + FreSca (`MiniMaxH3Pass3FreqAnchor`, Node 100)**: `auto` prefers `H3-Causal` (`<=2.05\u00d7` 768p) and `LBH 2D` (`>2.05\u00d7` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]` uniform) + `Temporal Hourglass` (`temporal_phase_pure` + Face/Smear probes, `0` graph breaks). `Pass 3 FreSca/Spatial Sigma` defaults `OFF` (isolated 12-run 2x A/B proved `low_scale=0.50` + `0.538` BG drop softened close-up faces & armor; flip ON with `low=1.0, high=1.0, bg=1.0, t_stab=0.25` only if a locked-camera anime/text shot needs extra temporal calm).\n- **Hero Opt-Ins**: (1) **2-Step Low-Sigma Graft**: set Node 81 `Silver` -> `pass3_high_sigma`, add `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` (or leave empty for pure native Step 2), and set Node 49 to `turbo_2step_hd_stable` (`[0.58, 0.30, 0.0]`) or `turbo_2step_hd_graft` (`[0.66, 0.30, 0.0]`). (2) **Small-Face ROI**: insert `MiniMaxH3FaceROICrop` (`Block-28 -> YuNet` ~3\u00d7 tight zoom) + `MiniMaxH3FaceROIStitch` after Node 41 for wide-shot faces (`<200px`).\n- **Put style/character LoRAs ONLY in the green `\u2605 YOUR LoRAs` node.** For saved Dual-Res RefPacks & 360\u00b0 studios, see **`07_MiniMax_H3_RefPack_RAMP_Studio.json`**."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -3507,7 +3507,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (turbo_1step_hd_hero \u00b7 Hero 0.64 / BG 0.54)",
+      "title": "Pass 3 Schedule (turbo_1step_hd_hero \u00b7 Clean 0.64)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -4690,20 +4690,20 @@
           ]
         }
       ],
-      "title": "Pass 3 FreSca + Spatial Sigma (Hero=0.64 \u00b7 BG=0.54 \u00b7 Stab=0.25)",
+      "title": "OPTIONAL \u2014 Pass 3 Temporal Stab / FreSca (OFF \u00b7 Clean 0.64 Default)",
       "properties": {
         "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
       },
       "widgets_values": [
-        "freq_split",
-        0.5,
-        1.15,
+        "off",
+        1.0,
+        1.0,
         0.25,
         2,
         true,
         0.2,
         0.25,
-        0.84
+        1.0
       ],
       "color": "#232",
       "bgcolor": "#353"
