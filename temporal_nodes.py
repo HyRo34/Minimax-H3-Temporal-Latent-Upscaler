@@ -333,6 +333,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             except (json.JSONDecodeError, TypeError, ValueError):
                 override_holds = None
 
+        pre_spatial_applied = None  # tuple (target_hw, spatial_name) when H3-Causal runs before decimation
         if (
             passthrough_dilated_holds is not None
             and motion_mode == "off (spatial only)"
@@ -362,6 +363,29 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 t_budget = None
                 dec_model = None
                 dst_holds = passthrough_dilated_holds
+                sp_scale_pre = float(spatial_scale or 1.0)
+                tgt_hw_est = _target_latent_hw(video, sp_scale_pre)
+                pre_sp_path, pre_sp_name = (
+                    _resolve_spatial_checkpoint(spatial_checkpoint, spatial_scale=sp_scale_pre)
+                    if (sp_scale_pre > 1.0 and tgt_hw_est != (int(video.shape[-2]), int(video.shape[-1])))
+                    else (None, None)
+                )
+
+                def _maybe_pre_upscale_video(vid_in: torch.Tensor) -> torch.Tensor:
+                    nonlocal pre_spatial_applied
+                    if pre_sp_path is None:
+                        return vid_in
+                    from .temporal_checkpoint import expand_video, load_resizer
+
+                    sp_resizer = load_resizer(pre_sp_path, dec_dev)
+                    vid_up = expand_video(
+                        vid_in, vid_in.shape[2], 1.0, pre_sp_path, dec_dev, _timeline,
+                        spatial_scale=sp_scale_pre, target_hw=tgt_hw_est, loaded=sp_resizer,
+                    )
+                    del sp_resizer
+                    pre_spatial_applied = (tgt_hw_est, pre_sp_name)
+                    return vid_up
+
                 if is_smart_budget:
                     vram_gb = 8.0
                     if dec_dev.type == "cuda" and torch.cuda.is_available():
@@ -371,7 +395,6 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         extra_res_gb = max(0.0, (float(model_management.extra_reserved_memory()) / (1024.0 ** 3)) - 2.0)
                     except Exception:
                         pass
-                    tgt_hw_est = _target_latent_hw(video, float(spatial_scale or 1.0))
                     t_budget = compute_pass3_token_budget(
                         len(passthrough_dilated_holds), tgt_hw_est, vram_gb=vram_gb,
                         has_active_lora=True, stream_mult=1.28, extra_reserved_gb=extra_res_gb,
@@ -382,7 +405,6 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         )
                         logging.info("[MiniMaxH3TemporalUpscaler] %s", pre_dec_note)
                     else:
-                        dec_model = load_latent_decimator(dec_path, dec_dev)
                         probe_mults = None
                         n_dec_blks = (len(passthrough_dilated_holds) - 5) // 17
                         sm_map = upstream_meta.get("smear_map") if isinstance(upstream_meta, dict) else None
@@ -404,15 +426,18 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                                     fc_q95 = float(torch.quantile(fc_map[t_a:t_b].float().flatten(), 0.95).item())
                                     mult_b += 0.18 * float(torch.sigmoid(torch.tensor(fc_q95 - 1.5)).item())
                                 probe_mults.append(mult_b)
+                        video_for_dec = _maybe_pre_upscale_video(video)
+                        dec_model = load_latent_decimator(dec_path, dec_dev)
                         video, dst_holds, kept_dils = dec_model.decimate_clip_smart_budget(
-                            video, passthrough_dilated_holds, t_budget=t_budget,
+                            video_for_dec, passthrough_dilated_holds, t_budget=t_budget,
                             run_device=dec_dev, block_priority_mult=probe_mults,
                         )
                         budget_note = f", budget<={t_budget}t, dils={kept_dils}"
                 else:
+                    video_for_dec = _maybe_pre_upscale_video(video)
                     dec_model = load_latent_decimator(dec_path, dec_dev)
                     video, dst_holds = dec_model.decimate_clip(
-                        video, passthrough_dilated_holds, max_dilation=max_dil_keep, run_device=dec_dev
+                        video_for_dec, passthrough_dilated_holds, max_dilation=max_dil_keep, run_device=dec_dev
                     )
                 if dec_model is not None and src_audio is not None:
                     tgt_aud_t = _timeline._audio_latent_t(sum(dst_holds))
@@ -664,9 +689,12 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
 
         needs_temporal = any(h > 1 for h in holds)
         spatial_scale = float(spatial_scale or 1.0)
-        target_hw = _target_latent_hw(video, spatial_scale)
-        if target_hw == (int(video.shape[-2]), int(video.shape[-1])):
-            target_hw = None
+        if pre_spatial_applied is not None:
+            target_hw = pre_spatial_applied[0]
+        else:
+            target_hw = _target_latent_hw(video, spatial_scale)
+            if target_hw == (int(video.shape[-2]), int(video.shape[-1])):
+                target_hw = None
         needs_spatial = spatial_scale > 1.0 and target_hw is not None
         spatial_path, spatial_name = (
             _resolve_spatial_checkpoint(spatial_checkpoint, spatial_scale=spatial_scale)
@@ -762,15 +790,21 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 report += f"\n{spatial_note}"
 
         if use_decoupled_spatial:
-            exp_vid, exp_aud = output["samples"].unbind()
-            shared_resizer = load_resizer(spatial_path, device)
-            upscaled_vid = expand_video(
-                exp_vid, exp_vid.shape[2], 1.0, spatial_path, device, _timeline,
-                spatial_scale=spatial_scale, target_hw=target_hw, loaded=shared_resizer,
-            )
-            output["samples"] = NestedTensor((upscaled_vid, exp_aud))
-            base_video = upscaled_vid
-            spatial_note = f"Decoupled {spatial_scale:g}x spatial ({target_hw[1]*16}x{target_hw[0]*16}) via {spatial_name}."
+            if pre_spatial_applied is not None:
+                spatial_note = (
+                    f"Decoupled {spatial_scale:g}x spatial ({target_hw[1]*16}x{target_hw[0]*16}) "
+                    f"via {pre_spatial_applied[1]} (pre-decimate)."
+                )
+            else:
+                exp_vid, exp_aud = output["samples"].unbind()
+                shared_resizer = load_resizer(spatial_path, device)
+                upscaled_vid = expand_video(
+                    exp_vid, exp_vid.shape[2], 1.0, spatial_path, device, _timeline,
+                    spatial_scale=spatial_scale, target_hw=target_hw, loaded=shared_resizer,
+                )
+                output["samples"] = NestedTensor((upscaled_vid, exp_aud))
+                base_video = upscaled_vid
+                spatial_note = f"Decoupled {spatial_scale:g}x spatial ({target_hw[1]*16}x{target_hw[0]*16}) via {spatial_name}."
             report += f"\n{spatial_note}"
 
         _apply_block_mask(
@@ -1640,30 +1674,39 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         vae.throw_exception_if_invalid()
         block_t = int(getattr(fsm.decoder, "block", 5))
         frames_per_block = block_t * int(fsm.vae_ratio_t) - int(fsm.decoder.frames_to_trim)
-        total_t = int(video.shape[2])
+        last_keep_f = int(starts[-1]) if len(starts) > 0 else 0
+        needed_blocks = (last_keep_f // frames_per_block) + 1
+        total_t = min(int(video.shape[2]), needed_blocks * block_t)
+        if total_t < int(video.shape[2]):
+            video = video[:, :, :total_t]
         num_blocks = (total_t + block_t - 1) // block_t
         is_crisp = bool(getattr(fsm.decoder, "use_anchor", False) or getattr(fsm.decoder, "use_detail", False))
-        # Dynamically size Sol-H3-VAE windows from free VRAM (after UNET unload, 52t-65t at 1344x768
-        # uses only ~2.8-3.4 GB peak VRAM and runs ~16% faster with zero chunk seam in a single pass).
+        has_crisp_ring = is_crisp and hasattr(fsm.decoder, "ring")
         free_gb = 4.0
         if vae.device.type == "cuda" and torch.cuda.is_available():
             free_gb = model_management.get_free_memory(vae.device) / (1024 ** 3)
         px_area = (int(video.shape[3]) * 16) * (int(video.shape[4]) * 16)
         area_scale = max(0.5, px_area / float(1344 * 768))
-        # Keep Sol-H3-VAE safely below WDDM spill on 8 GB GPUs at 1080p/2K
-        # (~0.38 GB per 5-latent block * area_scale on top of ~1.9 GB VAE weights + display reserve).
-        gb_per_block = (0.46 if is_crisp else 0.38) * area_scale
-        usable_act_gb = max(1.2, free_gb - (2.6 if is_crisp else 2.4))
-        if free_gb >= (5.8 if is_crisp else 5.2) * area_scale:
-            core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
-        elif free_gb >= (4.3 if is_crisp else 3.8) * area_scale:
-            core_blocks = 9   # up to 45 latent tokens
-        else:
-            max_total_blocks = max(3, int(usable_act_gb / max(0.15, gb_per_block)))
-            if num_blocks <= max_total_blocks:
+        if has_crisp_ring:
+            usable_x_gb = max(0.6, free_gb - 2.6 - 0.65 * area_scale)
+            max_ring_blocks = max(3, int(usable_x_gb / max(0.06, 0.11 * area_scale)))
+            if num_blocks <= max_ring_blocks:
                 core_blocks = num_blocks
             else:
-                core_blocks = max(1, min(6, max_total_blocks - 2))
+                core_blocks = max(2, min(16, max_ring_blocks - 2))
+        else:
+            gb_per_block = (0.46 if is_crisp else 0.38) * area_scale
+            usable_act_gb = max(1.2, free_gb - (2.6 if is_crisp else 2.4))
+            if free_gb >= (5.8 if is_crisp else 5.2) * area_scale:
+                core_blocks = 13  # up to 65 latent tokens (~220 dilated frames) in one seam-free pass
+            elif free_gb >= (4.3 if is_crisp else 3.8) * area_scale:
+                core_blocks = 9   # up to 45 latent tokens
+            else:
+                max_total_blocks = max(3, int(usable_act_gb / max(0.15, gb_per_block)))
+                if num_blocks <= max_total_blocks:
+                    core_blocks = num_blocks
+                else:
+                    core_blocks = max(1, min(6, max_total_blocks - 2))
         halo_blocks = 0 if num_blocks <= core_blocks else 1
 
         chunk_max_t = min(total_t, (core_blocks + 2 * halo_blocks) * block_t)
@@ -1681,6 +1724,9 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
         keep_cursor = 0
 
         with model_management.cuda_device_context(vae.device):
+            orig_detail_frames = getattr(fsm.decoder, "detail_frames", None)
+            if has_crisp_ring and orig_detail_frames is not None and free_gb >= 4.5 * area_scale:
+                fsm.decoder.detail_frames = max(int(orig_detail_frames), 6)
             latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
             latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=vae.device, dtype=vae.vae_dtype)
 
@@ -1750,6 +1796,8 @@ class MiniMaxH3TemporalVAEDecode(io.ComfyNode):
             finally:
                 if orig_anchor_fwd is not None:
                     fsm.decoder.anchor.forward = orig_anchor_fwd
+                if orig_detail_frames is not None:
+                    fsm.decoder.detail_frames = orig_detail_frames
                 clip_anchors = None
 
         if keep_cursor != num_keep:

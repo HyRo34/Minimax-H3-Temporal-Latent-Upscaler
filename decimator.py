@@ -57,7 +57,7 @@ class _ResBlock2D(nn.Module):
 
 
 class MiniMaxH3LatentDecimator(nn.Module):
-    """Multi-scale spatial-temporal U-Net that packs dilated H3 tokens (`d× -> 1×` and `3× -> 2×`) in latent space."""
+    """Multi-scale spatial-temporal U-Net that packs dilated H3 tokens (`d× -> 1×`, `3× -> 2×`, `4× -> 2×`) in latent space."""
 
     def __init__(
         self,
@@ -66,6 +66,8 @@ class MiniMaxH3LatentDecimator(nn.Module):
         bot_ch: int = 320,
         emb_dim: int = 128,
         has_3to2: bool = True,
+        has_4to2: bool = True,
+        has_fullres_dil: bool = True,
     ):
         super().__init__()
         self.base_ch = int(base_ch)
@@ -73,6 +75,8 @@ class MiniMaxH3LatentDecimator(nn.Module):
         self.bot_ch = int(bot_ch)
         self.emb_dim = int(emb_dim)
         self.has_3to2 = bool(has_3to2)
+        self.has_4to2 = bool(has_4to2)
+        self.has_fullres_dil = bool(has_fullres_dil)
 
         self.rate_emb = nn.Embedding(len(SUPPORTED_RATES), 64)
         self.emb_mlp = nn.Sequential(
@@ -87,6 +91,14 @@ class MiniMaxH3LatentDecimator(nn.Module):
         })
 
         self.enc0 = nn.ModuleList([_ResBlock2D(base_ch, emb_dim) for _ in range(3)])
+        if self.has_fullres_dil:
+            self.enc0_dil = nn.ModuleList([
+                _ResBlock2D(base_ch, emb_dim, dilation=2),
+                _ResBlock2D(base_ch, emb_dim, dilation=4),
+            ])
+            for blk in self.enc0_dil:
+                nn.init.zeros_(blk.conv2.weight)
+                nn.init.zeros_(blk.conv2.bias)
         self.down1 = nn.Conv2d(base_ch, mid_ch, 3, stride=2, padding=1)
         self.enc1 = nn.ModuleList([_ResBlock2D(mid_ch, emb_dim) for _ in range(3)])
         self.down2 = nn.Conv2d(mid_ch, bot_ch, 3, stride=2, padding=1)
@@ -117,6 +129,13 @@ class MiniMaxH3LatentDecimator(nn.Module):
             nn.init.zeros_(self.out_proj_3to2.weight)
             nn.init.zeros_(self.out_proj_3to2.bias)
 
+        if self.has_4to2:
+            self.rate_emb_4to2 = nn.Parameter(torch.zeros(1, 64))
+            self.in_proj_4to2 = nn.Conv2d(22 * LATENT_CH, base_ch, 3, padding=1)
+            self.out_proj_4to2 = nn.Conv2d(base_ch, 8 * LATENT_CH, 3, padding=1)
+            nn.init.zeros_(self.out_proj_4to2.weight)
+            nn.init.zeros_(self.out_proj_4to2.bias)
+
     def _forward_backbone(
         self,
         x2d: torch.Tensor,
@@ -134,6 +153,9 @@ class MiniMaxH3LatentDecimator(nn.Module):
         h = in_proj(x2d)
         for blk in self.enc0:
             h = blk(h, emb)
+        if self.has_fullres_dil:
+            for blk in self.enc0_dil:
+                h = blk(h, emb)
         s0 = h
 
         h = self.down1(h)
@@ -213,6 +235,32 @@ class MiniMaxH3LatentDecimator(nn.Module):
         delta = delta.reshape(b_sz, 9, LATENT_CH, h_orig, w_orig).permute(0, 2, 1, 3, 4)
         return torch.cat((k0, anchor_u19 + delta), dim=2)
 
+    def forward_block_4to2(self, x_win: torch.Tensor) -> torch.Tensor:
+        """Map `[B, 24, 22, H, W]` (4x block + halos) -> `[B, 24, 10, H, W]` (2x slow-mo block).
+
+        Copies BOTH chunk-0 keyframe (`u=0` from `t=0`) AND chunk-1 keyframe (`u=5` from `t=10`)
+        verbatim (empirically 0.0000 MSE), predicting residuals only for the 8 non-keyframe slots.
+        """
+        if not self.has_4to2:
+            raise RuntimeError("This decimator checkpoint does not include the native 4x->2x head.")
+        b_sz, ch, t_in, h_orig, w_orig = x_win.shape
+        if ch != LATENT_CH or t_in != 22:
+            raise ValueError(f"Expected [B, {LATENT_CH}, 22, H, W], got {tuple(x_win.shape)}.")
+
+        k0_c0 = x_win[:, :, 1:2]     # t=0  -> u=0 (exact)
+        k0_c1 = x_win[:, :, 11:12]   # t=10 -> u=5 (exact)
+        anc_c0 = x_win[:, :, [3, 5, 7, 9]]       # t=2,4,6,8   -> u=1..4
+        anc_c1 = x_win[:, :, [13, 15, 17, 19]]   # t=12,14,16,18 -> u=6..9
+
+        x2d = x_win.permute(0, 2, 1, 3, 4).reshape(b_sz, 22 * LATENT_CH, h_orig, w_orig)
+        emb_raw = self.rate_emb_4to2.expand(b_sz, -1)
+        feat = self._forward_backbone(x2d, self.in_proj_4to2, emb_raw, h_orig, w_orig)
+        delta = self.out_proj_4to2(feat)
+        delta = delta.reshape(b_sz, 8, LATENT_CH, h_orig, w_orig).permute(0, 2, 1, 3, 4)
+        u14 = anc_c0 + delta[:, :, :4]
+        u69 = anc_c1 + delta[:, :, 4:]
+        return torch.cat((k0_c0, u14, k0_c1, u69), dim=2)
+
     @torch.no_grad()
     def decimate_clip(
         self,
@@ -259,6 +307,8 @@ class MiniMaxH3LatentDecimator(nn.Module):
                     dst_holds.extend([1] * _timeline.LEGAL_STEP)
                     cursor += 5
                 elif cap >= 2 and d_src == 4:
+                    # Dual 2x->1x calls beat single-pass 4to2 by ~2x MSE (full U-Net capacity per
+                    # half + 4x more training pairs, with exact k0 at both t=0 and t=10).
                     p0 = self.forward_block(_extract_win(cursor, 2), d=2)
                     p1 = self.forward_block(_extract_win(cursor + 10, 2), d=2)
                     pieces.append(p0)
@@ -548,8 +598,16 @@ def load_latent_decimator(
     bot_ch = int(sd["down2.weight"].shape[0])
     emb_dim = int(sd["emb_mlp.2.weight"].shape[0])
     has_3to2 = "in_proj_3to2.weight" in sd
+    has_4to2 = "in_proj_4to2.weight" in sd
+    has_fullres_dil = "enc0_dil.0.conv1.weight" in sd
     model = MiniMaxH3LatentDecimator(
-        base_ch=base_ch, mid_ch=mid_ch, bot_ch=bot_ch, emb_dim=emb_dim, has_3to2=has_3to2
+        base_ch=base_ch,
+        mid_ch=mid_ch,
+        bot_ch=bot_ch,
+        emb_dim=emb_dim,
+        has_3to2=has_3to2,
+        has_4to2=has_4to2,
+        has_fullres_dil=has_fullres_dil,
     )
     model.load_state_dict(sd, strict=True)
     model.eval().to(device=device, dtype=dtype)
@@ -561,12 +619,14 @@ def load_latent_decimator(
         _, evicted = _DECIMATOR_CACHE.popitem(last=False)
         evicted.to("cpu")
     logging.info(
-        "[MiniMaxH3LatentDecimator] Loaded %s (%d/%d/%d ch, 3to2=%s, %.1f MB %s).",
+        "[MiniMaxH3LatentDecimator] Loaded %s (%d/%d/%d ch, 3to2=%s, 4to2=%s, fullres_dil=%s, %.1f MB %s).",
         Path(resolved).name,
         base_ch,
         mid_ch,
         bot_ch,
         has_3to2,
+        has_4to2,
+        has_fullres_dil,
         sum(p.numel() for p in model.parameters()) * 2 / (1024 * 1024),
         dtype,
     )

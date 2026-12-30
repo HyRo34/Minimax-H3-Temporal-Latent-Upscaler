@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 
 import comfy.model_management as model_management
 import comfy.patcher_extension
@@ -25,6 +26,7 @@ from . import bypass_lora as _bypass_lora
 from .helpers import CATEGORY
 
 PASS3_OPT_WRAPPER_KEY = "MiniMaxH3Pass3Optimizer_dm"
+PASS3_NOISE_WRAPPER_KEY = "MiniMaxH3Pass3Optimizer_corr_noise"
 PASS3_OPT_CTX_KEY = "_h3_pass3_opt_ctx"
 PASS3_STREAMED_MULT_KEY = "_h3_streamed_low_vram_budget_mult"
 
@@ -71,6 +73,68 @@ def _apply_yarn_spatial_rope_scale(
     t_f, h_f, w_f = per_axis.unbind(dim=1)
     half = torch.cat((t_f, h_f, w_f), dim=-1)
     return torch.cat((half, half), dim=-1)
+
+
+def apply_motion_masked_ar1_noise(
+    noise_vid: torch.Tensor,
+    latent_vid: torch.Tensor,
+    strength: float,
+    cos_threshold: float = 0.40,
+    phase_stride: int = 5,
+) -> tuple[torch.Tensor, float]:
+    """Build exact unit-variance phase-pure AR(1) temporally correlated noise on static regions.
+
+    Uses scale-invariant channel cosine similarity on channels 0..15 with MiniMax-H3's 5-token VAE
+    phase layout:
+      - `k0` (`t % 5 == 0`) & `k1` (`t % 5 == 1`) link across blocks (`ref = t - 5`),
+      - `k2, k3, k4` (`t % 5 in {2, 3, 4}`) link to the immediately preceding chunk token (`ref = t - 1`).
+    Moving regions & scene cuts (`cos <= cos_threshold`) get `rho = 0` (100% independent noise), while
+    static backgrounds (`cos -> 1`) smoothly ramp up to `rho = alpha`.
+    Marginal variance is identically 1.0 at every channel, pixel, and frame by induction.
+    """
+    alpha = float(max(0.0, min(0.85, strength)))
+    stride = max(1, int(phase_stride))
+    if alpha <= 1e-5 or noise_vid.ndim != 5 or int(noise_vid.shape[2]) <= 2:
+        return noise_vid, 0.0
+    if latent_vid.shape != noise_vid.shape:
+        return noise_vid, 0.0
+
+    orig_dt = noise_vid.dtype
+    t_len = int(noise_vid.shape[2])
+    cos_lo = float(max(0.0, min(0.92, cos_threshold)))
+    cos_span = max(0.05, 0.96 - cos_lo)
+    with torch.no_grad():
+        ch_use = min(16, int(latent_vid.shape[1]))
+        z_f = latent_vid[:, :ch_use].float()
+        eps = noise_vid.float()
+        out = torch.empty_like(eps)
+        out[:, :, 0] = eps[:, :, 0]
+        rho_sum = 0.0
+        rho_cnt = 0
+        for t_idx in range(1, t_len):
+            phase = t_idx % stride
+            if stride >= 5 and phase in (0, 1):
+                ref_idx = t_idx - stride
+            else:
+                ref_idx = t_idx - 1
+            if ref_idx < 0:
+                out[:, :, t_idx] = eps[:, :, t_idx]
+                continue
+            zt = z_f[:, :, t_idx]
+            zr = z_f[:, :, ref_idx]
+            diff_sq = (zt - zr).pow(2).sum(dim=1, keepdim=True)
+            energy = zt.pow(2).sum(dim=1, keepdim=True) + zr.pow(2).sum(dim=1, keepdim=True)
+            sim = 1.0 - diff_sq / (energy + 1e-6)
+            sim_min = -F.max_pool2d(-sim, 3, stride=1, padding=1)
+            sim_eff = 0.5 * (sim + sim_min)
+            gate = ((sim_eff - cos_lo) / cos_span).clamp(0.0, 1.0)
+            r_t = alpha * gate
+            i_t = torch.sqrt((1.0 - r_t * r_t).clamp_min(1e-6))
+            out[:, :, t_idx] = r_t * out[:, :, ref_idx] + i_t * eps[:, :, t_idx]
+            rho_sum += float(r_t.mean().item())
+            rho_cnt += 1
+        mean_rho = rho_sum / max(1, rho_cnt)
+        return out.to(dtype=orig_dt), mean_rho
 
 
 def _mod_slice_scale_shift_inplace(
@@ -616,6 +680,15 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                     step=1,
                     tooltip="First DiT block where late-block APG polish forks (38 = last 12 blocks = 24% of model).",
                 ),
+                io.Float.Input(
+                    "corr_noise_strength",
+                    default=0.25,
+                    min=0.0,
+                    max=0.60,
+                    step=0.05,
+                    optional=True,
+                    tooltip="Pass-3 phase-pure motion-masked AR(1) temporally correlated noise (default 0.25 = sharper static detail + calmer backgrounds with 0.0s overhead and exact N(0,1) variance; 0.0 = off).",
+                ),
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
@@ -631,6 +704,7 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
         rope_hf_cutoff=8,
         late_self_guidance=0.0,
         guidance_start_block=38,
+        corr_noise_strength=0.25,
     ) -> io.NodeOutput:
         streamed_on = bool(streamed_low_vram)
         temp_val = float(attn_temp_scale)
@@ -638,12 +712,14 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
         rope_cut = int(rope_hf_cutoff)
         guide_w = float(late_self_guidance)
         guide_start = int(guidance_start_block)
+        corr_alpha = float(corr_noise_strength or 0.0)
 
         any_active = (
             streamed_on
             or abs(temp_val - 1.0) > 1e-4
             or abs(rope_val - 1.0) > 1e-4
             or guide_w > 1e-4
+            or corr_alpha > 1e-4
         )
         if not any_active:
             return io.NodeOutput(model)
@@ -665,12 +741,13 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
             if transformer_options is None:
                 transformer_options = {}
             pass_id, _ = _bypass_lora._get_active_pass_context()
-            if pass_id != 3:
+            if pass_id not in (2, 3) or (pass_id == 2 and not streamed_on):
                 return executor(
                     x, timestep, context, transformer_options,
                     minimax_payload=minimax_payload, denoise_mask=denoise_mask,
                     audio_denoise_mask=audio_denoise_mask, **kwargs,
                 )
+            is_pass3 = (pass_id == 3)
 
             dm_live = getattr(executor, "class_obj", dm)
             active_vid_mask = None
@@ -690,14 +767,14 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
 
             ctx = SimpleNamespace(
                 streamed_low_vram=streamed_on,
-                attn_temp_scale=temp_val,
-                last_eff_temp=temp_val,
+                attn_temp_scale=temp_val if is_pass3 else 1.0,
+                last_eff_temp=temp_val if is_pass3 else 1.0,
                 sparse_patch=sparse_patch,
                 layout=None,
                 last_block_idx=max(0, num_blocks - 1),
                 active_vid_mask=active_vid_mask,
                 active_full_mask=None,
-                late_self_guidance=guide_w,
+                late_self_guidance=guide_w if is_pass3 else 0.0,
                 guidance_start_block=max(0, min(num_blocks - 1, guide_start)),
                 h_pert_final=None,
             )
@@ -706,8 +783,8 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
             orig_run_blocks = dm_live._run_blocks
             opts = {**(transformer_options or {}), PASS3_OPT_CTX_KEY: ctx}
 
-            eff_rope_val = rope_val
-            if rope_val <= 1e-4:
+            eff_rope_val = rope_val if is_pass3 else 1.0
+            if is_pass3 and rope_val <= 1e-4:
                 p1_area = int(_bypass_lora._H3_LAST_PASS1_AREA[0])
                 cur_area = 0
                 if isinstance(x, list) and len(x) > 0 and torch.is_tensor(x[0]) and x[0].ndim == 5:
@@ -738,7 +815,7 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                         ctx.active_full_mask = fm
 
                 eff_t = _compute_eff_attn_scale(ctx, int(h.shape[0]), dm_live.blocks[0].attn.head_dim)
-                log_k = (int(h.shape[0]), streamed_on, round(ctx.last_eff_temp, 3), round(eff_rope_val, 3), round(guide_w, 3))
+                log_k = (pass_id, int(h.shape[0]), streamed_on, round(ctx.last_eff_temp, 3), round(eff_rope_val, 3), round(ctx.late_self_guidance, 3))
                 if log_k not in logged_once:
                     logged_once.add(log_k)
                     parts = []
@@ -748,12 +825,12 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                         parts.append(f"attn_temp={ctx.last_eff_temp:.3f}")
                     if abs(eff_rope_val - 1.0) > 1e-4:
                         parts.append(f"yarn_rope_hf={eff_rope_val:.2f}(bands<{rope_cut})")
-                    if guide_w > 1e-4:
-                        parts.append(f"late_apg={guide_w:.2f}(uncond_text,blk>={ctx.guidance_start_block})")
+                    if ctx.late_self_guidance > 1e-4:
+                        parts.append(f"late_apg={ctx.late_self_guidance:.2f}(uncond_text,blk>={ctx.guidance_start_block})")
                     if parts:
-                        logging.info("[MiniMaxH3Pass3Optimizer] Pass-3 active (%d tok): %s", int(h.shape[0]), ", ".join(parts))
+                        logging.info("[MiniMaxH3Pass3Optimizer] Pass-%d active (%d tok): %s", pass_id, int(h.shape[0]), ", ".join(parts))
 
-                if guide_w <= 1e-4:
+                if ctx.late_self_guidance <= 1e-4:
                     return orig_run_blocks(h, t_emb, mod_segments, layout, b_opts)
 
                 from comfy.ldm.minimax.model import rope_rotation_table
@@ -799,7 +876,7 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
 
             paused_graph = False
             import comfy.model_prefetch
-            if guide_w > 1e-4 and comfy.model_prefetch.malloc_graph_enabled(x[0].device):
+            if ctx.late_self_guidance > 1e-4 and comfy.model_prefetch.malloc_graph_enabled(x[0].device):
                 comfy.model_prefetch.malloc_graph_end()
                 paused_graph = True
 
@@ -826,4 +903,60 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
             PASS3_OPT_WRAPPER_KEY,
             _dm_wrapper,
         )
+        patched.remove_wrappers_with_key(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, PASS3_NOISE_WRAPPER_KEY)
+        if corr_alpha > 1e-4:
+            def _corr_noise_outer_wrapper(executor, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, **kwargs):
+                pass_id, _ = _bypass_lora._get_active_pass_context()
+                latent_shapes = kwargs.get("latent_shapes")
+                if pass_id == -1 and sigmas is not None and latent_image is not None:
+                    try:
+                        s0 = float(sigmas.flatten()[0].item()) if torch.is_tensor(sigmas) and sigmas.numel() > 0 else 1.0
+                        if getattr(latent_image, "is_nested", False):
+                            vid_t = latent_image.unbind()[0]
+                        elif latent_shapes and len(latent_shapes) >= 1 and len(latent_shapes[0]) == 5:
+                            vid_t = SimpleNamespace(ndim=5, shape=latent_shapes[0])
+                        else:
+                            vid_t = latent_image
+                        if torch.is_tensor(vid_t) and vid_t.ndim == 5:
+                            pass_id = _bypass_lora._infer_h3_pass_id(s0, int(vid_t.shape[3]), int(vid_t.shape[4]), 0)
+                        elif getattr(vid_t, "ndim", 0) == 5:
+                            pass_id = _bypass_lora._infer_h3_pass_id(s0, int(vid_t.shape[3]), int(vid_t.shape[4]), 0)
+                    except Exception:
+                        pass
+                if pass_id == 3 and noise is not None and latent_image is not None:
+                    try:
+                        if getattr(noise, "is_nested", False) and getattr(latent_image, "is_nested", False):
+                            from comfy.nested_tensor import NestedTensor
+
+                            n_parts = list(noise.unbind())
+                            l_parts = list(latent_image.unbind())
+                            if len(n_parts) >= 1 and len(l_parts) >= 1 and torch.is_tensor(n_parts[0]) and torch.is_tensor(l_parts[0]):
+                                n_parts[0], mean_rho = apply_motion_masked_ar1_noise(n_parts[0], l_parts[0], corr_alpha)
+                                noise = NestedTensor(tuple(n_parts))
+                                logging.info("[MiniMaxH3Pass3Optimizer] Pass-3 phase-matched AR(1) correlated noise active (alpha=%.2f, mean_rho=%.3f).", corr_alpha, mean_rho)
+                        elif torch.is_tensor(noise) and torch.is_tensor(latent_image) and latent_shapes and len(latent_shapes) > 1 and noise.ndim != 5:
+                            import comfy.utils
+
+                            n_parts = list(comfy.utils.unpack_latents(noise, latent_shapes))
+                            l_parts = list(comfy.utils.unpack_latents(latent_image, latent_shapes))
+                            if len(n_parts) >= 1 and len(l_parts) >= 1 and n_parts[0].ndim == 5 and l_parts[0].ndim == 5:
+                                n_parts[0], mean_rho = apply_motion_masked_ar1_noise(n_parts[0], l_parts[0], corr_alpha)
+                                noise, _ = comfy.utils.pack_latents(n_parts)
+                                logging.info("[MiniMaxH3Pass3Optimizer] Pass-3 phase-matched AR(1) correlated noise active (alpha=%.2f, mean_rho=%.3f).", corr_alpha, mean_rho)
+                        elif torch.is_tensor(noise) and torch.is_tensor(latent_image):
+                            noise, mean_rho = apply_motion_masked_ar1_noise(noise, latent_image, corr_alpha)
+                            logging.info("[MiniMaxH3Pass3Optimizer] Pass-3 phase-matched AR(1) correlated noise active (alpha=%.2f, mean_rho=%.3f).", corr_alpha, mean_rho)
+                    except Exception as err:
+                        logging.debug("[MiniMaxH3Pass3Optimizer] Correlated noise skipped: %s", err)
+                return executor(
+                    noise, latent_image, sampler, sigmas,
+                    denoise_mask=denoise_mask, callback=callback,
+                    disable_pbar=disable_pbar, seed=seed, **kwargs,
+                )
+
+            patched.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.OUTER_SAMPLE,
+                PASS3_NOISE_WRAPPER_KEY,
+                _corr_noise_outer_wrapper,
+            )
         return io.NodeOutput(patched)

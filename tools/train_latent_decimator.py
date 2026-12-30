@@ -33,7 +33,7 @@ if str(_CRISPVAE_DIR) not in sys.path:
 
 from h3_latent_4x_tools.decimator import MiniMaxH3LatentDecimator  # noqa: E402
 
-TASKS = ("2", "3", "4", "3to2")
+TASKS = ("2", "3", "4", "3to2", "4to2")
 
 
 def _extract_block_window(z_dil: torch.Tensor, t0: int, span: int) -> torch.Tensor:
@@ -94,6 +94,27 @@ def load_clean_corpora(corpus_root: Path) -> tuple[dict[str, list[dict]], dict[s
             tgt = z2[:, t2 : t2 + 5].contiguous()
             nk0 = z2[:, t2 + 5 : t2 + 6].contiguous()
             _add_sample("2", win, tgt, nk0, weight, is_ff, is_val)
+            n_added += 1
+        return n_added
+
+    def _try_add_4to2_native(z4: torch.Tensor, z2: torch.Tensor, weight: float, is_ff: bool, is_val: bool) -> int:
+        n_added = 0
+        n_blks = min((int(z4.shape[1]) - 1) // 20, (int(z2.shape[1]) - 1) // 10)
+        for b in range(n_blks):
+            t4 = b * 20
+            t2 = b * 10
+            if t4 + 20 >= int(z4.shape[1]) or t2 + 10 >= int(z2.shape[1]):
+                continue
+            if (z4[:, t4].float() - z2[:, t2].float()).abs().max().item() >= 0.05:
+                continue
+            if (z4[:, t4 + 10].float() - z2[:, t2 + 5].float()).abs().max().item() >= 0.05:
+                continue
+            if (z4[:, t4 + 20].float() - z2[:, t2 + 10].float()).abs().max().item() >= 0.05:
+                continue
+            win = _extract_block_window(z4, t4, 20)
+            tgt = z2[:, t2 : t2 + 10].contiguous()
+            nk0 = z2[:, t2 + 10 : t2 + 11].contiguous()
+            _add_sample("4to2", win, tgt, nk0, weight, is_ff, is_val)
             n_added += 1
         return n_added
 
@@ -158,6 +179,7 @@ def load_clean_corpora(corpus_root: Path) -> tuple[dict[str, list[dict]], dict[s
                 n32 += _try_add_3to2(sd["high_3x"][0], hi2, wt, True, is_val)
             if "high_4x" in sd:
                 n42 += _try_add_4to2_as_2x(sd["high_4x"][0], hi2, wt * 0.75, True, is_val)
+                n42 += _try_add_4to2_native(sd["high_4x"][0], hi2, wt * 1.1, True, is_val)
         print(f"Loaded {dname}: +{n32} 3x->2x | +{n42} 4x->2x blocks", flush=True)
 
     # 2. Crop high-FPS corpora (stage8_adobe_ext, stage8_bbb_ext)
@@ -209,15 +231,19 @@ def load_clean_corpora(corpus_root: Path) -> tuple[dict[str, list[dict]], dict[s
             if os.path.isfile(fp4):
                 z4 = load_file(fp4, device="cpu")["high"][0]
                 n42 += _try_add_4to2_as_2x(z4, z2, wt * 0.7, False, is_val)
+                n42 += _try_add_4to2_native(z4, z2, wt * 1.1, False, is_val)
         print(f"Loaded {dname} pairs: +{n32} 3x->2x | +{n42} 4x->2x", flush=True)
 
     # 3. Clean 2D cel anime & photoreal full-frame multi-block corpora (strictly excluding eval_10s!)
     for dname, wt, n_val_tail in [
         ("corpus_decimator_anime_24x42", 3.5, 1),
         ("corpus_decimator_photoreal_24x42", 3.5, 2),
+        ("corpus_decimator_v4_anime_30x54", 4.5, 2),
     ]:
         files = sorted(glob.glob(str(corpus_root / dname / "*.safetensors")))
-        n_blks_1x, n_blks_32 = 0, 0
+        if not files:
+            continue
+        n_blks_1x, n_blks_32, n_blks_42 = 0, 0, 0
         for i, fp in enumerate(files):
             sd = load_file(fp, device="cpu")
             z_full = sd["z_full"][0]  # [24, T_full, H, W]
@@ -239,9 +265,13 @@ def load_clean_corpora(corpus_root: Path) -> tuple[dict[str, list[dict]], dict[s
                     next_k0 = z_rt[:, (b + 1) * 5 : (b + 1) * 5 + 1].contiguous()
                     _add_sample(str(d), win, tgt, next_k0, wt, True, is_val)
                     n_blks_1x += 1
+            if "z_rt_1p5x" in sd:
+                n_blks_32 += _try_add_3to2(z_full, sd["z_rt_1p5x"][0], wt * 1.2, True, is_val)
             if "z_rt_2x" in sd and "z_rt_3x" in sd:
                 n_blks_32 += _try_add_3to2(sd["z_rt_2x"][0], sd["z_rt_3x"][0], wt, True, is_val)
-        print(f"Loaded {dname}: {len(files)} clips -> {n_blks_1x} 1x blocks | +{n_blks_32} 3x->2x blocks", flush=True)
+            if "z_rt_2x" in sd:
+                n_blks_42 += _try_add_4to2_native(z_full, sd["z_rt_2x"][0], wt * 1.1, True, is_val)
+        print(f"Loaded {dname}: {len(files)} clips -> {n_blks_1x} 1x | +{n_blks_32} 3x->2x | +{n_blks_42} 4x->2x blocks", flush=True)
 
     # 4. Genuine slow-motion anime weapons + anime VFX + fresh H3 pairs (clean rgb targets encoded via CrispVAE!)
     clean_rgb_dir = corpus_root / "corpus_decimator_clean_rgb_targets"
@@ -281,6 +311,8 @@ def load_clean_corpora(corpus_root: Path) -> tuple[dict[str, list[dict]], dict[s
 def forward_task(model: MiniMaxH3LatentDecimator, win: torch.Tensor, task: str) -> torch.Tensor:
     if task == "3to2":
         return model.forward_block_3to2(win)
+    if task == "4to2":
+        return model.forward_block_4to2(win)
     return model.forward_block(win, d=int(task))
 
 
@@ -311,11 +343,24 @@ def sample_batch(pool: list[dict], batch_size: int, crop_hw: tuple[int, int] | N
 
 
 def compute_loss(pred: torch.Tensor, tgt: torch.Tensor, x_win: torch.Tensor, next_k0: torch.Tensor,
-                 ch_weight: torch.Tensor) -> tuple[torch.Tensor, float]:
+                 ch_weight: torch.Tensor, task: str = "") -> tuple[torch.Tensor, float]:
     pred_f = pred.float()
     tgt_f = tgt.float()
-    pk = pred_f[:, :, 1:]
-    tk = tgt_f[:, :, 1:]
+    if task == "4to2":
+        # u=0 and u=5 are verbatim identity; supervise the 8 predicted non-keyframe slots
+        slot_idx = [1, 2, 3, 4, 6, 7, 8, 9]
+        pk = pred_f[:, :, slot_idx]
+        tk = tgt_f[:, :, slot_idx]
+        t_weight = None
+    else:
+        pk = pred_f[:, :, 1:]
+        tk = tgt_f[:, :, 1:]
+        # Upweight u=5 (chunk-1 keyframe k0 inside 3x->2x!) by 2.5x so chunk 1 stays razor-sharp
+        if task == "3to2" and int(pk.shape[2]) == 9:
+            tw = [1.0, 1.0, 1.0, 1.0, 2.5, 1.0, 1.0, 1.0, 1.0]
+            t_weight = torch.tensor(tw, device=pred.device, dtype=torch.float32).view(1, 1, 9, 1, 1)
+        else:
+            t_weight = None
 
     # Motion weight: upweight fast-moving pixels up to 4x so blades/limbs/lanterns dominate gradients
     with torch.no_grad():
@@ -324,7 +369,8 @@ def compute_loss(pred: torch.Tensor, tgt: torch.Tensor, x_win: torch.Tensor, nex
         w_mot = w_mot / w_mot.mean().clamp_min(1e-6)
 
     err = F.smooth_l1_loss(pk, tk, beta=0.10, reduction="none")
-    loss_main = (err * w_mot * ch_weight).mean()
+    w_tot = w_mot * ch_weight if t_weight is None else (w_mot * ch_weight * t_weight)
+    loss_main = (err * w_tot).mean()
 
     # Spatial gradient loss: preserves 1-cell cel ink outlines & crisp edges
     dx_p, dx_t = pk[:, :, :, :, 1:] - pk[:, :, :, :, :-1], tk[:, :, :, :, 1:] - tk[:, :, :, :, :-1]
@@ -514,7 +560,10 @@ def evaluate(
             tgt = item["tgt"].unsqueeze(0).to(device=device, dtype=torch.float32)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                 pred = forward_task(model, win, task).float()
-            pk, tk = pred[:, :, 1:], tgt[:, :, 1:]
+            if task == "4to2":
+                pk, tk = pred[:, :, [1, 2, 3, 4, 6, 7, 8, 9]], tgt[:, :, [1, 2, 3, 4, 6, 7, 8, 9]]
+            else:
+                pk, tk = pred[:, :, 1:], tgt[:, :, 1:]
             mses.append(F.mse_loss(pk, tk).item())
             c16_mses.append(F.mse_loss(pk[:, 16:], tk[:, 16:]).item())
             coss.append(F.cosine_similarity(pk.flatten(1), tk.flatten(1)).mean().item())
@@ -556,14 +605,14 @@ def evaluate_crisp_rgb(
             tgt = t_t[:, :, y0 : y0 + ch, x0 : x0 + cw].unsqueeze(0).to(device=device, dtype=torch.bfloat16)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                 pred = forward_task(model, win, task)
-            p5 = pred[:, :, :5]
-            t5 = tgt[:, :, :5]
-            rgb_p = crispvae_decode_block_diff(crisp_model, p5)
-            rgb_t = crispvae_decode_block_diff(crisp_model, t5)
-            l1s.append((rgb_p - rgb_t).abs().mean().item())
-            lp = rgb_p - F.avg_pool2d(F.pad(rgb_p, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
-            lt = rgb_t - F.avg_pool2d(F.pad(rgb_t, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
-            laps.append(lp.std().item() / max(1e-6, lt.std().item()))
+            slices = (slice(0, 5), slice(5, 10)) if task in ("3to2", "4to2") else (slice(0, 5),)
+            for sl in slices:
+                rgb_p = crispvae_decode_block_diff(crisp_model, pred[:, :, sl])
+                rgb_t = crispvae_decode_block_diff(crisp_model, tgt[:, :, sl])
+                l1s.append((rgb_p - rgb_t).abs().mean().item())
+                lp = rgb_p - F.avg_pool2d(F.pad(rgb_p, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
+                lt = rgb_t - F.avg_pool2d(F.pad(rgb_t, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
+                laps.append(lp.std().item() / max(1e-6, lt.std().item()))
     model.train()
     return sum(l1s) / max(1, len(l1s)), sum(laps) / max(1, len(laps))
 
@@ -573,15 +622,15 @@ def main():
     ap.add_argument(
         "--init-ckpt",
         type=Path,
-        default=_COMFY_ROOT / "models" / "h3_temporal_models" / "minimax_h3_latent_decimator_v2_bf16.safetensors",
+        default=_COMFY_ROOT / "models" / "h3_temporal_models" / "minimax_h3_latent_decimator_v3_bf16.safetensors",
     )
     ap.add_argument(
         "--out-ckpt",
         type=Path,
-        default=_COMFY_ROOT / "models" / "h3_temporal_models" / "minimax_h3_latent_decimator_v3_bf16.safetensors",
+        default=_COMFY_ROOT / "models" / "h3_temporal_models" / "minimax_h3_latent_decimator_v4_bf16.safetensors",
     )
-    ap.add_argument("--stage1-steps", type=int, default=9000)
-    ap.add_argument("--stage2-steps", type=int, default=1000)
+    ap.add_argument("--stage1-steps", type=int, default=10000)
+    ap.add_argument("--stage2-steps", type=int, default=800)
     ap.add_argument("--skip-stage1", action="store_true")
     ap.add_argument("--smoke-crispvae", action="store_true")
     args = ap.parse_args()
@@ -623,7 +672,10 @@ def main():
     train_by_task, val_by_task = load_clean_corpora(corpus_root)
     ff_by_task = {t: [x for x in train_by_task[t] if x["ff"]] for t in TASKS}
 
-    model = MiniMaxH3LatentDecimator(base_ch=192, mid_ch=256, bot_ch=320, emb_dim=128, has_3to2=True).to(device)
+    model = MiniMaxH3LatentDecimator(
+        base_ch=192, mid_ch=256, bot_ch=320, emb_dim=128,
+        has_3to2=True, has_4to2=True, has_fullres_dil=True,
+    ).to(device)
     warm_started = False
     if args.init_ckpt.is_file():
         init_sd = load_file(str(args.init_ckpt), device="cpu")
@@ -636,10 +688,17 @@ def main():
                 model.rate_emb_3to2.copy_(model.rate_emb.weight[1:2])
                 model.out_proj_3to2.weight.zero_()
                 model.out_proj_3to2.bias.zero_()
+        if "in_proj_4to2.weight" in missing:
+            with torch.no_grad():
+                model.in_proj_4to2.weight.copy_(model.in_projs["4"].weight)
+                model.in_proj_4to2.bias.copy_(model.in_projs["4"].bias)
+                model.rate_emb_4to2.copy_(model.rate_emb.weight[2:3])
+                model.out_proj_4to2.weight.zero_()
+                model.out_proj_4to2.bias.zero_()
         print(f"Warm-started from {args.init_ckpt.name} (missing={len(missing)}, unexpected={len(unexpected)})", flush=True)
     ema = copy.deepcopy(model).eval()
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"MiniMaxH3LatentDecimator V3 params={n_params/1e6:.2f}M ({n_params*2/1e6:.1f} MB bf16)", flush=True)
+    print(f"MiniMaxH3LatentDecimator V4 params={n_params/1e6:.2f}M ({n_params*2/1e6:.1f} MB bf16)", flush=True)
 
     init_val = evaluate(ema, val_by_task, device)
     print(
@@ -676,7 +735,7 @@ def main():
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                 pred = forward_task(model, win, task)
-            loss, mse_v = compute_loss(pred, tgt, win, nk0, ch_weight)
+            loss, mse_v = compute_loss(pred, tgt, win, nk0, ch_weight, task=task)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -701,7 +760,7 @@ def main():
                 running_loss = 0.0
                 running_mse = 0.0
 
-            if step % 2250 == 0 or step == s1_steps:
+            if step % 2500 == 0 or step == s1_steps:
                 val_res = evaluate(ema, val_by_task, device)
                 avg_mse = sum(v[0] for v in val_res.values()) / len(TASKS)
                 print(
@@ -752,7 +811,7 @@ def main():
             opt2.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                 pred = forward_task(model, win, task)
-            loss_lat, _ = compute_loss(pred, tgt, win, nk0, ch_weight)
+            loss_lat, _ = compute_loss(pred, tgt, win, nk0, ch_weight, task=task)
 
             with torch.no_grad():
                 mot0 = win[0, :, 1:-1].float().std(dim=1).mean(dim=0)  # [H, W]
@@ -761,7 +820,7 @@ def main():
                 py = flat_idx // int(patch_scores.shape[1])
                 px = flat_idx % int(patch_scores.shape[1])
 
-            t_sl = slice(5, 10) if (task == "3to2" and random.random() < 0.5) else slice(0, 5)
+            t_sl = slice(5, 10) if (task in ("3to2", "4to2") and random.random() < 0.5) else slice(0, 5)
             p_patch = pred[0:1, :, t_sl, py : py + 8, px : px + 14]
             t_patch = tgt[0:1, :, t_sl, py : py + 8, px : px + 14]
             with torch.no_grad():

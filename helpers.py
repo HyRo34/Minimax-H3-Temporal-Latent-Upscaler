@@ -300,7 +300,7 @@ def _resolve_decimator_checkpoint():
     preferred = [f for f in files if "decimator" in f.lower() and f.lower().endswith(".safetensors")]
     if not preferred:
         return None, None
-    preferred.sort(key=lambda s: ("v3" not in s.lower(), "v2" not in s.lower(), "v1" not in s.lower(), s.lower()))
+    preferred.sort(key=lambda s: ("v4" not in s.lower(), "v3" not in s.lower(), "v2" not in s.lower(), "v1" not in s.lower(), s.lower()))
     name = preferred[0]
     return _resolve_folder_file(TEMPORAL_MODELS, name), name
 

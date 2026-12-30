@@ -237,9 +237,10 @@ class TemporalHourglassEngine:
         )
         opts[HOURGLASS_STATE_KEY] = call_state
 
-        # Close ComfyUI's allocation graph BEFORE `_run_blocks` creates its prefetch queue so multi-window
-        # runs (`ContextWindows`), `temporal_light_kv`, and final-step Pass-1 probe capture never crash mid-loop.
-        if (call_state.allow_merge and (self.begin <= self.stop or self.temporal_light_blocks > 0)) or call_state.capture_probes:
+        # Close ComfyUI's allocation graph BEFORE `_run_blocks` creates its prefetch queue when
+        # token merging or temporal_light_kv changes tensor shapes mid-loop. Final-step Pass-1
+        # probe capture instead pauses malloc_graph locally inside `_maybe_capture_probes`.
+        if call_state.allow_merge and (self.begin <= self.stop or self.temporal_light_blocks > 0):
             try:
                 comfy.model_prefetch.malloc_graph_end()
             except Exception:
@@ -349,6 +350,11 @@ class TemporalHourglassEngine:
     def _maybe_capture_probes(self, state: SimpleNamespace, block_index: int, args: dict) -> None:
         if not state.capture_probes:
             return
+        need_dump = block_index == _probes.PROBE_DEFAULT_BLOCK and self._dump_capture_flag().is_file()
+        need_face = self.face_probe is not None and block_index == self.face_probe[1]
+        need_smear = self.smear_probe is not None and block_index == self.smear_probe[1]
+        if not (need_dump or need_face or need_smear):
+            return
         h = args["img"]
         layout = args["layout"]
         _, t_steps, lat_h, lat_w, _ = layout.signature
@@ -357,28 +363,29 @@ class TemporalHourglassEngine:
         state.t_steps, state.rows, state.cols = int(t_steps), rows, cols
         if vb - va != int(t_steps) * rows * cols:
             return
-        if block_index == _probes.PROBE_DEFAULT_BLOCK and self._dump_capture_flag().is_file():
-            try:
-                from safetensors.torch import save_file
+        with comfy.model_prefetch.pause_malloc_graph():
+            if need_dump:
+                try:
+                    from safetensors.torch import save_file
 
-                dump_dir = Path(folder_paths.get_temp_directory()) / "h3_block28_dumps"
-                dump_dir.mkdir(parents=True, exist_ok=True)
-                grid_h = h[va:vb].detach().to(device="cpu", dtype=torch.bfloat16).reshape(int(t_steps), rows, cols, -1).contiguous()
-                out_path = dump_dir / "latest.safetensors"
-                save_file({"hidden": grid_h}, str(out_path))
-                logging.info("[MiniMaxH3TemporalHourglass] Saved Block-28 dump %s -> %s", tuple(grid_h.shape), out_path.name)
-            except Exception as err:
-                logging.warning("[MiniMaxH3TemporalHourglass] Block-28 dump failed: %s", err)
-        if self.face_probe is not None and block_index == self.face_probe[1]:
-            f_dir, _, f_scale, f_bias = self.face_probe
-            state.captured_face = _probes.score_video_grid_from_hidden(
-                h[va:vb], f_dir, int(t_steps), rows, cols, scale=f_scale, bias=f_bias
-            )
-        if self.smear_probe is not None and block_index == self.smear_probe[1]:
-            s_dir, _, s_scale, s_bias = self.smear_probe
-            state.captured_smear = _probes.score_video_grid_from_hidden(
-                h[va:vb], s_dir, int(t_steps), rows, cols, scale=s_scale, bias=s_bias
-            )
+                    dump_dir = Path(folder_paths.get_temp_directory()) / "h3_block28_dumps"
+                    dump_dir.mkdir(parents=True, exist_ok=True)
+                    grid_h = h[va:vb].detach().to(device="cpu", dtype=torch.bfloat16).reshape(int(t_steps), rows, cols, -1).contiguous()
+                    out_path = dump_dir / "latest.safetensors"
+                    save_file({"hidden": grid_h}, str(out_path))
+                    logging.info("[MiniMaxH3TemporalHourglass] Saved Block-28 dump %s -> %s", tuple(grid_h.shape), out_path.name)
+                except Exception as err:
+                    logging.warning("[MiniMaxH3TemporalHourglass] Block-28 dump failed: %s", err)
+            if need_face:
+                f_dir, _, f_scale, f_bias = self.face_probe
+                state.captured_face = _probes.score_video_grid_from_hidden(
+                    h[va:vb], f_dir, int(t_steps), rows, cols, scale=f_scale, bias=f_bias
+                )
+            if need_smear:
+                s_dir, _, s_scale, s_bias = self.smear_probe
+                state.captured_smear = _probes.score_video_grid_from_hidden(
+                    h[va:vb], s_dir, int(t_steps), rows, cols, scale=s_scale, bias=s_bias
+                )
 
     @staticmethod
     def _dump_capture_flag() -> Path:

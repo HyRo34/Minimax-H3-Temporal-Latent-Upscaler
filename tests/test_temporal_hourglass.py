@@ -1344,6 +1344,25 @@ class TestTemporalHourglass(unittest.TestCase):
         m2 = torch.tensor([False, True, False, True], dtype=torch.bool)
         self.assertNotEqual(fp_mod_h3._mask_fingerprint(m1), fp_mod_h3._mask_fingerprint(m2))
 
+    def test_phase_matched_ar1_correlated_noise_variance_and_motion_gating(self):
+        from h3_latent_4x_tools.pass3_lab import apply_motion_masked_ar1_noise
+
+        torch.manual_seed(7)
+        z = torch.zeros((1, 24, 20, 8, 8), dtype=torch.float32)
+        z[:, :16, :, :, 4:] = torch.randn((1, 16, 20, 8, 4)) * 2.5
+        eps = torch.randn((1, 24, 20, 8, 8), dtype=torch.float32)
+        out, mean_rho = apply_motion_masked_ar1_noise(eps, z, strength=0.35, phase_stride=5)
+        self.assertGreater(mean_rho, 0.08)
+        self.assertAlmostEqual(float(out.std().item()), float(eps.std().item()), delta=0.04)
+        k01_idx = [t for t in range(5, 20) if (t % 5) in (0, 1)]
+        k234_idx = [t for t in range(2, 20) if (t % 5) in (2, 3, 4)]
+        c_static_k01 = float((out[:, :, k01_idx, :, :3] * out[:, :, [t - 5 for t in k01_idx], :, :3]).mean().item())
+        c_static_k234 = float((out[:, :, k234_idx, :, :3] * out[:, :, [t - 1 for t in k234_idx], :, :3]).mean().item())
+        c_moving = float((out[:, :, k01_idx, :, 5:] * out[:, :, [t - 5 for t in k01_idx], :, 5:]).mean().item())
+        self.assertGreater(c_static_k01, 0.22)
+        self.assertGreater(c_static_k234, 0.22)
+        self.assertLess(abs(c_moving), 0.08)
+
     def test_neural_latent_decimator_shapes_and_k0_identity(self):
         import h3_latent_4x_tools.decimator as dec_mod
         import h3_latent_4x_tools.helpers as helpers_mod
@@ -1375,7 +1394,10 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertTrue(torch.equal(out_2x[:, :, 25], vid[:, :, 40]))
 
         # Verify V2 backward compatibility (has_3to2=False)
-        model_v2 = dec_mod.MiniMaxH3LatentDecimator(base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32, has_3to2=False)
+        model_v2 = dec_mod.MiniMaxH3LatentDecimator(
+            base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32,
+            has_3to2=False, has_4to2=False, has_fullres_dil=False,
+        )
         model_v2.eval()
         out_2x_v2, _ = model_v2.decimate_clip(vid, holds, max_dilation=2)
         self.assertEqual(tuple(out_2x_v2.shape), (1, 24, 32, 14, 22))
@@ -1387,6 +1409,27 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertTrue(torch.equal(y_2x[:, :, 0], x_3x[:, :, 1]))
         self.assertTrue(torch.allclose(y_2x[:, :, 2], x_3x[:, :, 4]))
         self.assertTrue(torch.allclose(y_2x[:, :, 5], 0.5 * (x_3x[:, :, 8] + x_3x[:, :, 9])))
+
+        # Verify V4 forward_block_4to2 dual verbatim keyframes (u=0 from t=0, u=5 from t=10) + exact anchor zero-init
+        x_4x = torch.randn(1, 24, 22, 10, 14)
+        y_42 = model.forward_block_4to2(x_4x)
+        self.assertEqual(tuple(y_42.shape), (1, 24, 10, 10, 14))
+        self.assertTrue(torch.equal(y_42[:, :, 0], x_4x[:, :, 1]))
+        self.assertTrue(torch.equal(y_42[:, :, 5], x_4x[:, :, 11]))
+        self.assertTrue(torch.allclose(y_42[:, :, 1], x_4x[:, :, 3]))
+        self.assertTrue(torch.allclose(y_42[:, :, 6], x_4x[:, :, 13]))
+
+        # Verify V3 -> V4 warm-start parity (zero-init enc0_dil matches V3 identically at step 0)
+        model_v3 = dec_mod.MiniMaxH3LatentDecimator(
+            base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32,
+            has_3to2=True, has_4to2=False, has_fullres_dil=False,
+        ).eval()
+        model_v4_warm = dec_mod.MiniMaxH3LatentDecimator(
+            base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32,
+            has_3to2=True, has_4to2=True, has_fullres_dil=True,
+        ).eval()
+        model_v4_warm.load_state_dict(model_v3.state_dict(), strict=False)
+        self.assertTrue(torch.allclose(model_v3.forward_block_3to2(x_3x), model_v4_warm.forward_block_3to2(x_3x), atol=1e-6))
 
         aud = torch.randn(1, 32, 2, 160)
         aud_dec = helpers_mod._remap_audio_latent_between_holds(aud, holds, dst_1x, 100)

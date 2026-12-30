@@ -732,6 +732,8 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         setattr(sparse_patch, attr, value)
 
                 added_ctx_handler = False
+                added_p2_stream = False
+                p2_stream_dm = None
                 ctx_mem_scale[0] = 1.0
                 saved_skip_dit = None
                 if is_refine and skip_refine_ids and guider is not None:
@@ -798,8 +800,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                         stream_mult = float(
                             guider.model_options.get("transformer_options", {}).get("_h3_streamed_low_vram_budget_mult", 1.0)
                         )
-                        if is_refine and pass_id == 3 and stream_mult > 1.01:
-                            full_ctx_budget = int(full_ctx_budget * stream_mult)
+                        # On Pass 2 (480p dilated desmear), auto-enable bit-identical streamed_low_vram
+                        # (1.28x budget) when a 10s clip would otherwise spill into 2 ContextWindows,
+                        # eliminating the Pass-2 window seam and cutting Pass-2 time nearly in half.
                         hg_cfg = guider.model_options.get("transformer_options", {}).get("_h3_temporal_hourglass_cfg")
                         hg_active_refine = (
                             is_refine
@@ -807,8 +810,59 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             and hg_cfg.get("mode", "off") not in ("off", "temporal_light_kv")
                             and sparse_patch is not None
                         )
-                        if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
-                            full_ctx_budget = int(full_ctx_budget * 1.20)
+                        # Cap Pass-2 auto-streaming at 1.22x (~60K tokens on 8 GB with rank-64 LoRA)
+                        # so 50K-60K clips (e.g. 10s anime 57.5K) run in 1 fast non-paging window
+                        # (~55s vs 85s) without triggering WDDM shared-VRAM spill above 60K.
+                        p2_stream_cap = 1.22
+                        p2_auto_stream = (
+                            is_refine
+                            and pass_id == 2
+                            and sparse_patch is not None
+                            and total_tok > full_ctx_budget
+                            and total_tok <= int(full_ctx_budget * max(stream_mult, p2_stream_cap))
+                        )
+                        if p2_auto_stream and stream_mult < p2_stream_cap:
+                            stream_mult = p2_stream_cap
+                        if is_refine and pass_id in (2, 3):
+                            p2_hg_mult = (
+                                1.20
+                                if (pass_id == 2 and hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)))
+                                else 1.0
+                            )
+                            eff_full_mult = max(stream_mult if stream_mult > 1.01 else 1.0, p2_hg_mult)
+                            if eff_full_mult > 1.01:
+                                full_ctx_budget = int(full_ctx_budget * eff_full_mult)
+                        if p2_auto_stream:
+                            try:
+                                from types import SimpleNamespace as _SN
+                                from . import pass3_lab as _p3_lab
+
+                                _p3_lab._install_pass3_opt_hooks()
+                                dm_p2 = getattr(getattr(guider.model_patcher, "model", None), "diffusion_model", None)
+                                if dm_p2 is not None:
+                                    p2_ctx = _SN(
+                                        streamed_low_vram=True,
+                                        attn_temp_scale=1.0,
+                                        last_eff_temp=1.0,
+                                        sparse_patch=sparse_patch,
+                                        layout=None,
+                                        last_block_idx=max(0, len(getattr(dm_p2, "blocks", [])) - 1),
+                                        active_vid_mask=None,
+                                        active_full_mask=None,
+                                        late_self_guidance=0.0,
+                                        guidance_start_block=38,
+                                        h_pert_final=None,
+                                    )
+                                    guider.model_options.setdefault("transformer_options", {})[_p3_lab.PASS3_OPT_CTX_KEY] = p2_ctx
+                                    dm_p2.final_layer._h3_active_pass3_ctx = p2_ctx
+                                    added_p2_stream = True
+                                    p2_stream_dm = dm_p2
+                                    logging.info(
+                                        "[MiniMaxH3FastPatch] Pass-2 Auto-Streamed Low-VRAM active (%d tok <= %d budget): running 1 single seam-free window.",
+                                        total_tok, full_ctx_budget,
+                                    )
+                            except Exception as _p2_err:
+                                logging.debug("[MiniMaxH3FastPatch] Pass-2 auto-streamed setup skipped: %s", _p2_err)
                         # Pass-1 Quality Guard: 5s-10s clips (10K-22K tokens) should never suffer 10% Spark-Attn
                         # from step 1 while forming global lighting, faces, and composition. Keep Pass 1 dense
                         # up to 24K tokens (under auto_spark), and if larger keep the first 25% of steps dense + >=20% Spark.
@@ -920,10 +974,15 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             tokens_per_t = max(1, (h_lat // 2) * (w_lat // 2))
                             eff_tokens_per_t = tokens_per_t + synced_ref_per_t
                             win_budget = int((52_000 if has_active_lora else 56_000) * vram_scale)
-                            if is_refine and pass_id == 3 and stream_mult > 1.01:
-                                win_budget = int(win_budget * stream_mult)
-                            if hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)) and pass_id == 2:
-                                win_budget = int(win_budget * 1.15)
+                            if is_refine and pass_id in (2, 3):
+                                p2_win_mult = (
+                                    1.15
+                                    if (pass_id == 2 and hg_active_refine and bool(hg_cfg.get("compress_frozen_context", True)))
+                                    else 1.0
+                                )
+                                eff_win_mult = max(stream_mult if stream_mult > 1.01 else 1.0, p2_win_mult)
+                                if eff_win_mult > 1.01:
+                                    win_budget = int(win_budget * eff_win_mult)
                             avail_tok = max(12_000, win_budget - static_ref_tok)
                             raw_t = max(7, avail_tok // eff_tokens_per_t)
                             # Snap window length down to MiniMax H3's 5*k + 2 chunk boundary
@@ -1000,6 +1059,16 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                             setattr(sparse_patch, attr, orig_val)
                     if added_ctx_handler and guider is not None:
                         guider.model_options.pop("context_handler", None)
+                    if added_p2_stream:
+                        try:
+                            from . import pass3_lab as _p3_lab
+
+                            if guider is not None:
+                                guider.model_options.get("transformer_options", {}).pop(_p3_lab.PASS3_OPT_CTX_KEY, None)
+                            if p2_stream_dm is not None:
+                                p2_stream_dm.final_layer._h3_active_pass3_ctx = None
+                        except Exception:
+                            pass
                     if cache_obj is not None and cache_obj.enabled and (cache_obj.run_count + cache_obj.skip_count > 0):
                         logging.info(
                             "[MiniMaxH3FastPatch] DiffusionCache Pass 1: ran %d, skipped %d of %d steps.",

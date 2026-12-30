@@ -228,16 +228,39 @@ def _h3_track_step_sigma_wrapper(executor, x, timestep, *args, **kwargs):
     prev = _H3_CURRENT_STEP_SIGMA[0]
     prev_flag = _H3_STEP_GATED_ACTIVE[0]
     _H3_STEP_GATED_ACTIVE[0] = True
+    cur_sigma = None
     try:
         if torch.is_tensor(timestep) and timestep.numel() > 0:
-            _H3_CURRENT_STEP_SIGMA[0] = float(timestep.flatten()[0].item()) / 1000.0
+            cur_sigma = float(timestep.flatten()[0].item()) / 1000.0
+            _H3_CURRENT_STEP_SIGMA[0] = cur_sigma
     except Exception:
         pass
+    # On Pass 1's dense layout steps (sigma >= 0.972, covering both Step 1 layout and Step 2
+    # before 25% Pass-1 Quality Guard switches to Spark-Attn), drop the temporary dense graph
+    # so the remaining Spark+LoRA finish steps share one unbroken prefetch graph (0 graph breaks).
+    pass_id, _ = _get_active_pass_context()
+    is_p1_layout_step = (pass_id == 1 and cur_sigma is not None and cur_sigma >= 0.972)
+    if is_p1_layout_step:
+        try:
+            import comfy.model_prefetch
+
+            comfy.model_prefetch.malloc_graph_end()
+        except Exception:
+            pass
     try:
         return executor(x, timestep, *args, **kwargs)
     finally:
         _H3_CURRENT_STEP_SIGMA[0] = prev
         _H3_STEP_GATED_ACTIVE[0] = prev_flag
+        if is_p1_layout_step:
+            try:
+                import comfy.model_prefetch
+
+                # Drop Step-1's empty/dense graph before Step-2 begins so Steps 2..N record
+                # one clean Spark+LoRA prefetch graph with 0 graph breaks / 0 rogues.
+                comfy.model_prefetch.cleanup_malloc_graph()
+            except Exception:
+                pass
 
 
 def _bypass_gate_allows(gate_mode, split_sigma, pass_id, start_sigma):
