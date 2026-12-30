@@ -31,6 +31,39 @@ PASS3_OPT_CTX_KEY = "_h3_pass3_opt_ctx"
 PASS3_STREAMED_MULT_KEY = "_h3_streamed_low_vram_budget_mult"
 
 _CHUNK_TOKENS = 4096
+_ATTN_OUT_CHUNK_TOKENS = 16384
+
+
+def _get_mlp_chunk_tokens(device: torch.device | None) -> int:
+    if device is not None and device.type == "cuda" and torch.cuda.is_available():
+        try:
+            if torch.cuda.get_device_properties(device).total_memory > int(12.5 * (1024 ** 3)):
+                return 16384
+        except Exception:
+            pass
+    return 8192
+
+
+def _build_chunk_mask_plan(mask: torch.Tensor | None, chunk_size: int) -> list[tuple[int, int, str, torch.Tensor | None]] | None:
+    """Precompute per-chunk (start, stop, mode, active_loc_gpu) once on CPU to avoid per-chunk CUDA syncs."""
+    if mask is None or not torch.is_tensor(mask) or mask.numel() == 0:
+        return None
+    dev = mask.device
+    m_cpu = mask.detach().to(device="cpu", dtype=torch.bool).reshape(-1)
+    n = int(m_cpu.numel())
+    plan: list[tuple[int, int, str, torch.Tensor | None]] = []
+    for i in range(0, n, chunk_size):
+        j = min(n, i + chunk_size)
+        sub = m_cpu[i:j]
+        cnt = int(sub.sum().item())
+        if cnt == 0:
+            plan.append((i, j, "skip", None))
+        elif cnt == (j - i):
+            plan.append((i, j, "all", None))
+        else:
+            loc = sub.nonzero(as_tuple=False).squeeze(1).to(device=dev)
+            plan.append((i, j, "partial", loc))
+    return plan
 
 
 def _yarn_hf_ramp(num_bands: int, cutoff: int, hf_scale: float, device: torch.device) -> torch.Tensor:
@@ -246,6 +279,7 @@ def _streamed_sparse_attention_inplace(
     block_index: int,
     eff_scale: float | None,
     skip_mask: torch.Tensor | None = None,
+    skip_plan: list[tuple[int, int, str, torch.Tensor | None]] | None = None,
 ) -> None:
     """Clean-room streamed H3 Spark/Sol attention: never allocates full [N, 5376] `h` or `out_proj` output."""
     from comfy_extras.nodes_sparse_attention import BLOCK_SIZE, PRODUCER_CHUNK
@@ -328,21 +362,34 @@ def _streamed_sparse_attention_inplace(
     elif plan is not None:
         out[:plan["head"].numel()] = out.index_select(0, plan["head"])
 
-    for i in range(0, n_tokens, _CHUNK_TOKENS):
-        j = min(n_tokens, i + _CHUNK_TOKENS)
-        if skip_mask is not None:
-            m_sub = skip_mask[i:j]
-            if not bool(m_sub.any()):
+    if skip_plan is not None:
+        for i, j, mode, loc in skip_plan:
+            if mode == "skip":
                 continue
-            if not bool(m_sub.all()):
-                loc = m_sub.nonzero(as_tuple=False).squeeze(1)
+            if mode == "partial":
                 proj = attn.out_proj(out[i:j][loc])
                 full_c = out.new_zeros((j - i, x.shape[1]), dtype=x.dtype)
                 full_c[loc] = proj
                 _mod_slice_gate_inplace(x, gate_msa, full_c, mod_segments, i, j)
                 continue
-        proj = attn.out_proj(out[i:j])
-        _mod_slice_gate_inplace(x, gate_msa, proj, mod_segments, i, j)
+            proj = attn.out_proj(out[i:j])
+            _mod_slice_gate_inplace(x, gate_msa, proj, mod_segments, i, j)
+    else:
+        for i in range(0, n_tokens, _ATTN_OUT_CHUNK_TOKENS):
+            j = min(n_tokens, i + _ATTN_OUT_CHUNK_TOKENS)
+            if skip_mask is not None:
+                m_sub = skip_mask[i:j]
+                if not bool(m_sub.any()):
+                    continue
+                if not bool(m_sub.all()):
+                    loc = m_sub.nonzero(as_tuple=False).squeeze(1)
+                    proj = attn.out_proj(out[i:j][loc])
+                    full_c = out.new_zeros((j - i, x.shape[1]), dtype=x.dtype)
+                    full_c[loc] = proj
+                    _mod_slice_gate_inplace(x, gate_msa, full_c, mod_segments, i, j)
+                    continue
+            proj = attn.out_proj(out[i:j])
+            _mod_slice_gate_inplace(x, gate_msa, proj, mod_segments, i, j)
     del out
 
 
@@ -354,30 +401,50 @@ def _streamed_mlp_inplace(
     gate_mlp: torch.Tensor,
     mod_segments: list[tuple[int, int, Any]],
     skip_mask: torch.Tensor | None = None,
+    skip_plan: list[tuple[int, int, str, torch.Tensor | None]] | None = None,
 ) -> None:
     """Clean-room chunked norm2 + AdaLN + SwiGLU MLP + gated residual directly into `x` (0 full-seq buffer)."""
-    import comfy.ops
+    from .bypass_lora import linear_input_act_bypass_safe as _lia_safe
+
     n_tokens = int(x.shape[0])
     mlp = block.mlp
-    for i in range(0, n_tokens, _CHUNK_TOKENS):
-        j = min(n_tokens, i + _CHUNK_TOKENS)
-        if skip_mask is not None:
-            m_sub = skip_mask[i:j]
-            if not bool(m_sub.any()):
+    if skip_plan is not None:
+        for i, j, mode, loc in skip_plan:
+            if mode == "skip":
                 continue
-            if not bool(m_sub.all()):
-                loc = m_sub.nonzero(as_tuple=False).squeeze(1)
+            if mode == "partial":
                 hc = block.norm2(x[i:j])
                 _mod_slice_scale_shift_inplace(hc, shift_mlp, scale_mlp, mod_segments, i, j)
-                mc = comfy.ops.linear_input_act(mlp.fc2, mlp.fc1(hc[loc]), "swiglu")
+                mc = _lia_safe(mlp.fc2, mlp.fc1(hc[loc]), "swiglu")
                 full_c = x.new_zeros((j - i, x.shape[1]))
                 full_c[loc] = mc
                 _mod_slice_gate_inplace(x, gate_mlp, full_c, mod_segments, i, j)
                 continue
-        hc = block.norm2(x[i:j])
-        _mod_slice_scale_shift_inplace(hc, shift_mlp, scale_mlp, mod_segments, i, j)
-        mc = comfy.ops.linear_input_act(mlp.fc2, mlp.fc1(hc), "swiglu")
-        _mod_slice_gate_inplace(x, gate_mlp, mc, mod_segments, i, j)
+            hc = block.norm2(x[i:j])
+            _mod_slice_scale_shift_inplace(hc, shift_mlp, scale_mlp, mod_segments, i, j)
+            mc = _lia_safe(mlp.fc2, mlp.fc1(hc), "swiglu")
+            _mod_slice_gate_inplace(x, gate_mlp, mc, mod_segments, i, j)
+    else:
+        mlp_chunk = _get_mlp_chunk_tokens(x.device)
+        for i in range(0, n_tokens, mlp_chunk):
+            j = min(n_tokens, i + mlp_chunk)
+            if skip_mask is not None:
+                m_sub = skip_mask[i:j]
+                if not bool(m_sub.any()):
+                    continue
+                if not bool(m_sub.all()):
+                    loc = m_sub.nonzero(as_tuple=False).squeeze(1)
+                    hc = block.norm2(x[i:j])
+                    _mod_slice_scale_shift_inplace(hc, shift_mlp, scale_mlp, mod_segments, i, j)
+                    mc = _lia_safe(mlp.fc2, mlp.fc1(hc[loc]), "swiglu")
+                    full_c = x.new_zeros((j - i, x.shape[1]))
+                    full_c[loc] = mc
+                    _mod_slice_gate_inplace(x, gate_mlp, full_c, mod_segments, i, j)
+                    continue
+            hc = block.norm2(x[i:j])
+            _mod_slice_scale_shift_inplace(hc, shift_mlp, scale_mlp, mod_segments, i, j)
+            mc = _lia_safe(mlp.fc2, mlp.fc1(hc), "swiglu")
+            _mod_slice_gate_inplace(x, gate_mlp, mc, mod_segments, i, j)
 
 
 def _streamed_final_layer_head(
@@ -392,6 +459,7 @@ def _streamed_final_layer_head(
     start: int,
     stop: int,
     active_vid_mask: torch.Tensor | None = None,
+    active_vid_plan: list[tuple[int, int, str, torch.Tensor | None]] | None = None,
 ) -> torch.Tensor:
     """Stream FinalLayer norm + FP32 modulation + output projection in 4K-token chunks (saves ~2 GB VRAM)."""
     from comfy.ldm.minimax.model import _mod_row, _pdd_head
@@ -401,9 +469,16 @@ def _streamed_final_layer_head(
     out_dim = head.weight.shape[0] // max(1, n_pdd)
     out = torch.zeros((total, out_dim), dtype=torch.float32, device=x.device)
 
-    for off in range(0, total, _CHUNK_TOKENS):
-        end = min(total, off + _CHUNK_TOKENS)
-        if active_vid_mask is not None:
+    chunk_iter = (
+        active_vid_plan
+        if active_vid_plan is not None
+        else [(off, min(total, off + _CHUNK_TOKENS), "mask" if active_vid_mask is not None else "all", None)
+              for off in range(0, total, _CHUNK_TOKENS)]
+    )
+    for off, end, mode, loc in chunk_iter:
+        if mode == "skip":
+            continue
+        if mode == "mask":
             m_sub = active_vid_mask[off:end]
             if not bool(m_sub.any()):
                 continue
@@ -415,7 +490,12 @@ def _streamed_final_layer_head(
             final_layer.norm(x[a + off:a + end]) * (1.0 + _mod_row(scale, r_sub, scale.dtype))
             + _mod_row(shift, r_sub, shift.dtype)
         ).to(torch.float32)
-        if active_vid_mask is not None:
+        if mode == "partial":
+            h_act = h_c[loc]
+            out_act = head(h_act) if n_pdd == 1 else _pdd_head(head, h_act, grid, start, stop)
+            out[off:end][loc] = out_act
+            continue
+        if mode == "mask":
             m_sub = active_vid_mask[off:end]
             if not bool(m_sub.all()):
                 loc = m_sub.nonzero(as_tuple=False).squeeze(1)
@@ -471,9 +551,13 @@ def _install_pass3_opt_hooks() -> None:
             sparse_patch = ctx.sparse_patch
             eff_scale = _compute_eff_attn_scale(ctx, int(x.shape[0]), self.attn.head_dim)
             skip_mask = None
+            skip_attn_plan = None
+            skip_mlp_plan = None
             if ctx.streamed_low_vram and block_index == ctx.last_block_idx and ctx.active_full_mask is not None:
                 if int(ctx.active_full_mask.shape[0]) == int(x.shape[0]):
                     skip_mask = ctx.active_full_mask
+                    skip_attn_plan = getattr(ctx, "active_full_attn_plan", None)
+                    skip_mlp_plan = getattr(ctx, "active_full_mlp_plan", None)
 
             if ctx.streamed_low_vram and int(x.shape[0]) > 16384:
                 use_sparse_stream = False
@@ -502,6 +586,7 @@ def _install_pass3_opt_hooks() -> None:
                         block_index,
                         eff_scale=eff_scale,
                         skip_mask=skip_mask,
+                        skip_plan=skip_attn_plan,
                     )
                     _streamed_mlp_inplace(
                         self,
@@ -511,6 +596,7 @@ def _install_pass3_opt_hooks() -> None:
                         gate_mlp,
                         mod_segments,
                         skip_mask=skip_mask,
+                        skip_plan=skip_mlp_plan,
                     )
                     return x
 
@@ -582,9 +668,11 @@ def _install_pass3_opt_hooks() -> None:
                 stop = max(stop, start + 1)
 
             vid_mask = ctx.active_vid_mask if need_skip else None
+            vid_plan = getattr(ctx, "active_vid_final_plan", None) if need_skip else None
             v_out = _streamed_final_layer_head(
                 self, x, shift, scale, self.video_out, video_seg, grids[0], n, start, stop,
                 active_vid_mask=vid_mask,
+                active_vid_plan=vid_plan,
             )
 
             if need_guide:
@@ -593,6 +681,7 @@ def _install_pass3_opt_hooks() -> None:
                 v_pert = _streamed_final_layer_head(
                     self, h_pert, shift, scale, self.video_out, video_seg, grids[0], n, start, stop,
                     active_vid_mask=vid_mask,
+                    active_vid_plan=vid_plan,
                 )
                 del h_pert
                 v_out = _apg_combine_velocity(v_out, v_pert, float(ctx.late_self_guidance))
@@ -774,6 +863,9 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                 last_block_idx=max(0, num_blocks - 1),
                 active_vid_mask=active_vid_mask,
                 active_full_mask=None,
+                active_full_attn_plan=None,
+                active_full_mlp_plan=None,
+                active_vid_final_plan=None,
                 late_self_guidance=guide_w if is_pass3 else 0.0,
                 guidance_start_block=max(0, min(num_blocks - 1, guide_start)),
                 h_pert_final=None,
@@ -806,13 +898,19 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                 return orig_rope_freqs(position_ids, device)
 
             def _wrapped_run_blocks(h, t_emb, mod_segments, layout, b_opts):
+                import comfy.model_prefetch
+
                 ctx.layout = layout
                 if active_vid_mask is not None:
                     va, vb, _ = layout.segments[-1]
                     if vb - va == int(active_vid_mask.shape[0]):
-                        fm = torch.ones((int(h.shape[0]),), dtype=torch.bool, device=h.device)
-                        fm[va:vb] = active_vid_mask
-                        ctx.active_full_mask = fm
+                        with comfy.model_prefetch.pause_malloc_graph():
+                            fm = torch.ones((int(h.shape[0]),), dtype=torch.bool, device=h.device)
+                            fm[va:vb] = active_vid_mask
+                            ctx.active_full_mask = fm
+                            ctx.active_full_attn_plan = _build_chunk_mask_plan(fm, _ATTN_OUT_CHUNK_TOKENS)
+                            ctx.active_full_mlp_plan = _build_chunk_mask_plan(fm, _get_mlp_chunk_tokens(h.device))
+                            ctx.active_vid_final_plan = _build_chunk_mask_plan(active_vid_mask, _CHUNK_TOKENS)
 
                 eff_t = _compute_eff_attn_scale(ctx, int(h.shape[0]), dm_live.blocks[0].attn.head_dim)
                 log_k = (pass_id, int(h.shape[0]), streamed_on, round(ctx.last_eff_temp, 3), round(eff_rope_val, 3), round(ctx.late_self_guidance, 3))
@@ -834,7 +932,6 @@ class MiniMaxH3Pass3Optimizer(io.ComfyNode):
                     return orig_run_blocks(h, t_emb, mod_segments, layout, b_opts)
 
                 from comfy.ldm.minimax.model import rope_rotation_table
-                import comfy.model_prefetch
 
                 device = h.device
                 rope_freqs = rope_rotation_table(dm_live.rope_freqs(layout.position_ids, device), h.dtype)

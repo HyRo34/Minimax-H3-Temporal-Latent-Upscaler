@@ -723,7 +723,8 @@ class TestTemporalHourglass(unittest.TestCase):
                 self.assertEqual(len(fresca_nodes[0]["widgets_values"]), 9)
                 opt_nodes = [n for n in wf["nodes"] if n["type"] == "MiniMaxH3Pass3Optimizer"]
                 self.assertEqual(len(opt_nodes), 1, f"{fname}: expected 1 MiniMaxH3Pass3Optimizer node")
-                self.assertEqual(len(opt_nodes[0]["widgets_values"]), 7)
+                self.assertEqual(len(opt_nodes[0]["widgets_values"]), 8)
+                self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][7]), 0.25, places=4)
                 self.assertTrue(opt_nodes[0]["widgets_values"][0])
                 self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][1]), 1.28, places=4)
                 self.assertEqual(len(nodes[36]["widgets_values"]), 11)
@@ -1561,6 +1562,71 @@ class TestTemporalHourglass(unittest.TestCase):
             self.assertEqual(pause_calls[0], 4)
         finally:
             bl._pause_malloc_graph = orig_pause
+
+    def test_fused_swiglu_bypass_toggle_and_chunk_mask_plan(self):
+        import h3_latent_4x_tools.bypass_lora as bl
+        import h3_latent_4x_tools.pass3_lab as p3
+        import h3_latent_4x_tools.probes as _probes
+
+        # 1. Verify linear_input_act_bypass_safe lifts comfy_force_forward when step-gated LoRA is OFF
+        lin = torch.nn.Linear(8, 6, bias=False).to(torch.float32)
+        hk = bl._MultiBypassForwardHook(lin, [], mod_key="diffusion_model.blocks.0.mlp.fc2")
+        hk.has_step_gated = True
+        hk.gpu_entries = [["linear_lora", torch.randn(6, 2), torch.randn(2, 8), 1.0, "p1_le_and_p2", 0.965]]
+        lin.comfy_force_forward = True
+        lin._h3_bypass_hook = hk
+
+        bl._H3_ACTIVE_PASS_CONTEXT.append((1, 1.0))
+        prev_sig = bl._H3_CURRENT_STEP_SIGMA[0]
+        try:
+            bl._H3_CURRENT_STEP_SIGMA[0] = 1.0
+            self.assertFalse(hk.has_active_step_entries())
+            bl._H3_CURRENT_STEP_SIGMA[0] = 0.90
+            self.assertTrue(hk.has_active_step_entries())
+
+            # Check linear_input_act_bypass_safe toggles comfy_force_forward OFF on sigma=1.0 and restores it
+            seen_flags = []
+            import comfy.ops as _cops
+            orig_lia = _cops.linear_input_act
+            def _spy_lia(m, x, act, **kw):
+                seen_flags.append(bool(getattr(m, "comfy_force_forward", False)))
+                return orig_lia(m, x, act, **kw)
+            _cops.linear_input_act = _spy_lia
+            try:
+                x_in = torch.randn(4, 16)
+                bl._H3_CURRENT_STEP_SIGMA[0] = 1.0
+                _ = bl.linear_input_act_bypass_safe(lin, x_in, "swiglu")
+                self.assertEqual(seen_flags[-1], False)
+                self.assertTrue(lin.comfy_force_forward)
+
+                bl._H3_CURRENT_STEP_SIGMA[0] = 0.90
+                _ = bl.linear_input_act_bypass_safe(lin, x_in, "swiglu")
+                self.assertEqual(seen_flags[-1], True)
+            finally:
+                _cops.linear_input_act = orig_lia
+        finally:
+            bl._H3_CURRENT_STEP_SIGMA[0] = prev_sig
+            bl._H3_ACTIVE_PASS_CONTEXT.pop()
+
+        # 2. Verify precomputed chunk mask plan matches skip / all / partial slices
+        m = torch.tensor([False, False, False, False, True, True, True, True, True, False, True], dtype=torch.bool)
+        plan = p3._build_chunk_mask_plan(m, chunk_size=4)
+        self.assertEqual([(a, b, mode) for a, b, mode, _ in plan], [(0, 4, "skip"), (4, 8, "all"), (8, 11, "partial")])
+        self.assertEqual(plan[2][3].tolist(), [0, 2])
+
+        # 3. Verify 512-sample x0 fingerprint matches full-tensor latent_fingerprint identically
+        import hashlib
+        vid = torch.randn(1, 24, 12, 8, 12)
+        out = torch.randn_like(vid)
+        sig = 0.6667
+        fp_full = _probes.latent_fingerprint(vid.float() - sig * out.float())
+        v_f, o_f = vid.reshape(-1), out.reshape(-1)
+        st = max(1, v_f.numel() // 512)
+        vec = (v_f[::st][:512].float() - sig * o_f[::st][:512].float()).contiguous()
+        fh = hashlib.sha1()
+        fh.update(str(tuple(vid.shape)).encode("ascii"))
+        fh.update(vec.numpy().tobytes())
+        self.assertEqual(fh.hexdigest()[:16], fp_full)
 
 
 if __name__ == "__main__":

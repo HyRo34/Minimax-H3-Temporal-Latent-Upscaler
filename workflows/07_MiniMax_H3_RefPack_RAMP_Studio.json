@@ -41,7 +41,7 @@
           ]
         }
       ],
-      "title": "Pass 2 De-Smear (ON = Clean Fast Motion \u00b7 OFF = Skip)",
+      "title": "Pass 2 De-Smear (ON = Clean Fast Motion · OFF = Skip)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -88,7 +88,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Generative 768p HD (ON = 768p HD \u00b7 OFF = 480p Fast)",
+      "title": "Pass 3 Generative 768p HD (ON = 768p HD · OFF = 480p Fast)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean",
         "cnr_id": "comfy-core"
@@ -495,7 +495,7 @@
           ]
         }
       ],
-      "title": "\u2605 YOUR LoRAs \u2014 Style / Character (Put LoRAs Here!)",
+      "title": "★ YOUR LoRAs — Style / Character (Put LoRAs Here!)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -540,7 +540,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Studio 07 \u2014 Dual-Res RefPacks + RAMP + 360\u00b0 Panorama + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`, `1593 MB` staged) for both RefPack encoding and crisp final decode across 768p & 1080p.\n- **Zero-VAE Ref2V Speedup**: `MiniMax H3 RefPack Encode` pre-encodes Pass-1 (`0.4 MP`) & Pass-3 HD (`1.03 MP`) latents into portable `.safetensors` (`models/h3_refpacks/`). Flip **Use Saved RefPack = ON** for `0.01s` loads with **0 VAE calls**.\n- **RAMP Attention (`Node 91`, `dense_ck_key_bias`)**: ~0s slowdown vs stock. For **360\u00b0 equirectangular rooms** in `<Picture 2>`, set `panorama_picture_index = 2`, keep `<Pic 1>` at `1.0 -> 1.0`, and dial `<Pic 2>` to `0.25 -> 0.15` + `ref_bg_suppress = 0.50`.\n- **Pass 2 + Pass 3 + FreSca (`Node 113`)**: V3 Adaptive `4\u00d7` De-Smear + `auto` upscaler (`H3-Causal` 768p / `LBH 2D` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]` uniform) + `Temporal Hourglass` (`temporal_phase_pure` + Face/Smear probes, `0` graph breaks). `Pass 3 FreSca/Spatial Sigma` defaults `OFF` (flip ON with `low=1.0, high=1.0, bg=1.0, t_stab=0.25` only for locked-camera anime/text stability).\n- **Hero Opt-Ins**: 2-Step Low-Sigma Graft (`pass3_high_sigma` + optional `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` + `turbo_2step_hd_stable` / `turbo_2step_hd_graft`), or `MiniMaxH3FaceROICrop` + `MiniMaxH3FaceROIStitch` for distant wide-shot faces."
+        "### Studio 07 — Dual-Res RefPacks + RAMP + 360° Panorama + CrispVAE + Pass-3 FreSca\n- **Video VAE (`MiniMaxH3CrispVAELoader`, Node 14)**: All-in-One INT8 `CrispVAE` (`minimax_h3_crispvae_enc_int8_convrot.safetensors`, `1593 MB` staged) for both RefPack encoding and crisp final decode across 768p & 1080p.\n- **Zero-VAE Ref2V Speedup**: `MiniMax H3 RefPack Encode` pre-encodes Pass-1 (`0.4 MP`) & Pass-3 HD (`1.03 MP`) latents into portable `.safetensors` (`models/h3_refpacks/`). Flip **Use Saved RefPack = ON** for `0.01s` loads with **0 VAE calls**.\n- **RAMP Attention (`Node 91`, `dense_ck_key_bias`)**: ~0s slowdown vs stock. For **360° equirectangular rooms** in `<Picture 2>`, set `panorama_picture_index = 2`, keep `<Pic 1>` at `1.0 -> 1.0`, and dial `<Pic 2>` to `0.25 -> 0.15` + `ref_bg_suppress = 0.50`.\n- **Pass 2 + Pass 3 + FreSca (`Node 113`)**: V3 Adaptive `4×` De-Smear + `auto` upscaler (`H3-Causal` 768p / `LBH 2D` 1080p) + `Silver DARE-TIES v3.1 @ 0.85 [pass3_only]` + `turbo_1step_hd_hero` (`[0.64, 0.0]` uniform) + `Temporal Hourglass` (`temporal_phase_pure` + Face/Smear probes, `0` graph breaks). `Pass 3 FreSca/Spatial Sigma` defaults `OFF` (flip ON with `low=1.0, high=1.0, bg=1.0, t_stab=0.25` only for locked-camera anime/text stability).\n- **Hero Opt-Ins**: 2-Step Low-Sigma Graft (`pass3_high_sigma` + optional `open_regenerate_2k_refiner @ 0.65 [pass3_low_sigma]` + `turbo_2step_hd_stable` / `turbo_2step_hd_graft`), or `MiniMaxH3FaceROICrop` + `MiniMaxH3FaceROIStitch` for distant wide-shot faces."
       ],
       "color": "#222",
       "bgcolor": "#1a1a1a"
@@ -655,7 +655,7 @@
           "links": []
         }
       ],
-      "title": "Image 2 (<Picture 2> Location / 360\u00b0 Pano)",
+      "title": "Image 2 (<Picture 2> Location / 360° Pano)",
       "properties": {
         "Node name for S&R": "LoadImage",
         "cnr_id": "comfy-core"
@@ -715,7 +715,7 @@
           "links": []
         }
       ],
-      "title": "Image 3 (<Picture 3> Optional \u2014 Bypassed)",
+      "title": "Image 3 (<Picture 3> Optional — Bypassed)",
       "properties": {
         "Node name for S&R": "LoadImage",
         "cnr_id": "comfy-core"
@@ -778,7 +778,7 @@
           ]
         }
       ],
-      "title": "Ref Audio (<Audio 1> Optional \u2014 Bypassed)",
+      "title": "Ref Audio (<Audio 1> Optional — Bypassed)",
       "properties": {
         "Node name for S&R": "LoadAudio",
         "cnr_id": "comfy-core"
@@ -1163,7 +1163,7 @@
           "slot_index": 0
         }
       ],
-      "title": "INTERNAL \u2014 Sigma Shift (Video 12 / Audio 3)",
+      "title": "INTERNAL — Sigma Shift (Video 12 / Audio 3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3SigmaShift"
       },
@@ -1328,7 +1328,7 @@
           ]
         }
       ],
-      "title": "INTERNAL AUTO \u2014 Engine LoRA (Two-Phase Base->Pi-H3 1.5 + Silver P3)",
+      "title": "INTERNAL AUTO — Engine LoRA (Two-Phase Base->Pi-H3 1.5 + Silver P3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3MultiBypassLoRA"
       },
@@ -1471,7 +1471,7 @@
           ]
         }
       ],
-      "title": "Pass 1 Schedule (two_phase_piflow_5step \u00b7 2 Base + 3 Pi-H3)",
+      "title": "Pass 1 Schedule (two_phase_piflow_5step · 2 Base + 3 Pi-H3)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -1546,7 +1546,7 @@
           "links": []
         }
       ],
-      "title": "Pass 1 Sample \u2014 4-Step Pi-H3 1.5 (FlowMatch Euler)",
+      "title": "Pass 1 Sample — 4-Step Pi-H3 1.5 (FlowMatch Euler)",
       "properties": {
         "Node name for S&R": "SamplerCustomAdvanced",
         "cnr_id": "comfy-core"
@@ -1592,7 +1592,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 1 Guider",
+      "title": "INTERNAL — Pass 1 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -1639,7 +1639,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Shared Sampler (FlowMatch Euler)",
+      "title": "INTERNAL — Shared Sampler (FlowMatch Euler)",
       "properties": {
         "cnr_id": "comfy-core",
         "ver": "0.18.0",
@@ -1864,7 +1864,7 @@
         "off",
         "off"
       ],
-      "title": "Pass 2 \u2014 Adaptive 4x De-Smear (Zero Ghosting)"
+      "title": "Pass 2 — Adaptive 4x De-Smear (Zero Ghosting)"
     },
     {
       "id": 37,
@@ -1940,7 +1940,7 @@
           ]
         }
       ],
-      "title": "Pass 2 Schedule (1-Step V3 De-Smear \u00b7 Auto-Skip Calm)",
+      "title": "Pass 2 Schedule (1-Step V3 De-Smear · Auto-Skip Calm)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -2142,7 +2142,7 @@
           "links": []
         }
       ],
-      "title": "INTERNAL \u2014 Crop Motion Window",
+      "title": "INTERNAL — Crop Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3CropMotionWindow"
       },
@@ -2198,7 +2198,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Merge Motion Window",
+      "title": "INTERNAL — Merge Motion Window",
       "properties": {
         "Node name for S&R": "MiniMaxH3MergeMotionWindow"
       },
@@ -2245,7 +2245,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 2 Guider",
+      "title": "INTERNAL — Pass 2 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -2290,7 +2290,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Empty Hold Map",
+      "title": "INTERNAL — Empty Hold Map",
       "properties": {
         "Node name for S&R": "PrimitiveString",
         "cnr_id": "comfy-core"
@@ -2351,7 +2351,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 2 Latent Switch",
+      "title": "INTERNAL — Pass 2 Latent Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2413,7 +2413,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 2 Cond Switch",
+      "title": "INTERNAL — Pass 2 Cond Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2476,7 +2476,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 2 Hold Map Switch",
+      "title": "INTERNAL — Pass 2 Hold Map Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -2705,7 +2705,7 @@
         "off",
         "neural_smart_budget (fast + max quality)"
       ],
-      "title": "Pass 3 \u2014 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
+      "title": "Pass 3 — 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
     },
     {
       "id": 49,
@@ -2781,7 +2781,7 @@
           ]
         }
       ],
-      "title": "Pass 3 Schedule (turbo_1step_hd_hero \u00b7 Clean 0.64)",
+      "title": "Pass 3 Schedule (turbo_1step_hd_hero · Clean 0.64)",
       "properties": {
         "Node name for S&R": "MiniMaxH3UpscaleSchedule"
       },
@@ -2900,7 +2900,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Pass 3 Guider",
+      "title": "INTERNAL — Pass 3 Guider",
       "properties": {
         "Node name for S&R": "BasicGuider",
         "cnr_id": "comfy-core"
@@ -2959,7 +2959,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Final Latent Switch (480p / 768p)",
+      "title": "INTERNAL — Final Latent Switch (480p / 768p)",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -3311,7 +3311,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Text Encoder Loop (TEL 27..30 3x + Vision Cache)",
+      "title": "INTERNAL — Text Encoder Loop (TEL 27..30 3x + Vision Cache)",
       "properties": {
         "Node name for S&R": "MiniMaxH3TextEncoderLoop"
       },
@@ -3376,7 +3376,7 @@
           ]
         }
       ],
-      "title": "\u2605 RAMP Ref Attention (comfy-kitchen \u00b7 Pass 1 Only)",
+      "title": "★ RAMP Ref Attention (comfy-kitchen · Pass 1 Only)",
       "properties": {
         "Node name for S&R": "MiniMaxH3RefAttention"
       },
@@ -3427,7 +3427,7 @@
           ]
         }
       ],
-      "title": "RefPack Source (OFF = Encode New \u00b7 ON = Load Saved .safetensors)",
+      "title": "RefPack Source (OFF = Encode New · ON = Load Saved .safetensors)",
       "properties": {
         "Node name for S&R": "PrimitiveBoolean"
       },
@@ -3567,7 +3567,7 @@
           "links": []
         }
       ],
-      "title": "Load Saved RefPack (.safetensors \u00b7 0.01s)",
+      "title": "Load Saved RefPack (.safetensors · 0.01s)",
       "properties": {
         "Node name for S&R": "MiniMaxH3RefPackLoad"
       },
@@ -3619,7 +3619,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Active RefPack Switch",
+      "title": "INTERNAL — Active RefPack Switch",
       "properties": {
         "Node name for S&R": "ComfySwitchNode"
       },
@@ -3707,7 +3707,7 @@
           "links": []
         }
       ],
-      "title": "RefPack Conditioning (+360\u00b0 Pano & HD Pass-3 Cache)",
+      "title": "RefPack Conditioning (+360° Pano & HD Pass-3 Cache)",
       "properties": {
         "Node name for S&R": "MiniMaxH3RefPackCondition"
       },
@@ -3746,7 +3746,7 @@
           ]
         }
       ],
-      "title": "OPTIONAL \u2014 Previous Clip to Extend (Un-bypass to Extend)",
+      "title": "OPTIONAL — Previous Clip to Extend (Un-bypass to Extend)",
       "properties": {
         "Node name for S&R": "LoadVideo"
       },
@@ -3798,7 +3798,7 @@
           "links": []
         }
       ],
-      "title": "INTERNAL \u2014 Extract Clip Frames & Audio (Un-bypass with LoadVideo)",
+      "title": "INTERNAL — Extract Clip Frames & Audio (Un-bypass with LoadVideo)",
       "properties": {
         "Node name for S&R": "GetVideoComponents"
       },
@@ -3888,13 +3888,13 @@
           "links": []
         }
       ],
-      "title": "\u2605 Seamless Extend Prepare (22f Motion + Audio Overlap)",
+      "title": "★ Seamless Extend Prepare (22f Motion + Audio Overlap)",
       "properties": {
         "Node name for S&R": "MiniMaxH3SeamlessExtendPrepare"
       },
       "widgets_values": [
         false,
-        "22 (0.92s \u00b7 Smooth Motion + Audio)",
+        "22 (0.92s · Smooth Motion + Audio)",
         true,
         24.0
       ]
@@ -3953,7 +3953,7 @@
           "links": []
         }
       ],
-      "title": "\u2605 AudioRefine \u2014 Pure-Base 12s Audio (0px Video Change)",
+      "title": "★ AudioRefine — Pure-Base 12s Audio (0px Video Change)",
       "properties": {
         "Node name for S&R": "MiniMaxH3AudioRefine"
       },
@@ -4038,7 +4038,7 @@
           "links": []
         }
       ],
-      "title": "\u2605 Seamless Extend Stitch (Seam Color Match + Audio Crossfade)",
+      "title": "★ Seamless Extend Stitch (Seam Color Match + Audio Crossfade)",
       "properties": {
         "Node name for S&R": "MiniMaxH3SeamlessExtendStitch"
       },
@@ -4086,7 +4086,7 @@
           "links": null
         }
       ],
-      "title": "Anime Cadence (On Twos \u00b7 Optional)",
+      "title": "Anime Cadence (On Twos · Optional)",
       "properties": {
         "Node name for S&R": "MiniMaxH3AnimeCadence"
       },
@@ -4279,7 +4279,7 @@
           ]
         }
       ],
-      "title": "OPTIONAL \u2014 Pass 3 Temporal Stab / FreSca (OFF \u00b7 Clean 0.64 Default)",
+      "title": "OPTIONAL — Pass 3 Temporal Stab / FreSca (OFF · Clean 0.64 Default)",
       "properties": {
         "Node name for S&R": "MiniMaxH3Pass3FreqAnchor"
       },
@@ -4339,7 +4339,8 @@
         0.0,
         8,
         0.0,
-        38
+        38,
+        0.25
       ]
     },
     {
@@ -4387,7 +4388,7 @@
           ]
         }
       ],
-      "title": "INTERNAL \u2014 Final Hold Map Switch (480p / 768p)",
+      "title": "INTERNAL — Final Hold Map Switch (480p / 768p)",
       "properties": {
         "Node name for S&R": "ComfySwitchNode",
         "cnr_id": "comfy-core"
@@ -5212,7 +5213,7 @@
   "groups": [
     {
       "id": 1,
-      "title": "1. START HERE \u2014 Controls, Prompt & YOUR LoRAs",
+      "title": "1. START HERE — Controls, Prompt & YOUR LoRAs",
       "bounding": [
         20,
         15,
@@ -5248,7 +5249,7 @@
     },
     {
       "id": 8,
-      "title": "PASS 1 \u00b7 5-STEP TWO-PHASE (2 BASE DOPEREF \u2192 3 PI-H3 1.5 \u00b7 480p)",
+      "title": "PASS 1 · 5-STEP TWO-PHASE (2 BASE DOPEREF → 3 PI-H3 1.5 · 480p)",
       "bounding": [
         1420,
         15,
@@ -5261,7 +5262,7 @@
     },
     {
       "id": 9,
-      "title": "PASS 2 \u00b7 V3 ADAPTIVE 4\u00d7 DE-SMEAR (AUTO-SKIP CALM)",
+      "title": "PASS 2 · V3 ADAPTIVE 4× DE-SMEAR (AUTO-SKIP CALM)",
       "bounding": [
         1880,
         15,
@@ -5274,7 +5275,7 @@
     },
     {
       "id": 10,
-      "title": "PASS 3 \u00b7 1.6\u00d7 H3-CAUSAL / LBH 2D + FRESCA HD REFINE (768p / 1080p)",
+      "title": "PASS 3 · 1.6× H3-CAUSAL / LBH 2D + FRESCA HD REFINE (768p / 1080p)",
       "bounding": [
         2340,
         15,
@@ -5300,7 +5301,7 @@
     },
     {
       "id": 12,
-      "title": "OPTIONAL \u00b7 AUDIO REFINE (PURE BASE) & SEAMLESS EXTENSION",
+      "title": "OPTIONAL · AUDIO REFINE (PURE BASE) & SEAMLESS EXTENSION",
       "bounding": [
         1420,
         640,

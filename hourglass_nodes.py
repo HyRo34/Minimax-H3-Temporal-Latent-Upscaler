@@ -237,15 +237,6 @@ class TemporalHourglassEngine:
         )
         opts[HOURGLASS_STATE_KEY] = call_state
 
-        # Close ComfyUI's allocation graph BEFORE `_run_blocks` creates its prefetch queue when
-        # token merging or temporal_light_kv changes tensor shapes mid-loop. Final-step Pass-1
-        # probe capture instead pauses malloc_graph locally inside `_maybe_capture_probes`.
-        if call_state.allow_merge and (self.begin <= self.stop or self.temporal_light_blocks > 0):
-            try:
-                comfy.model_prefetch.malloc_graph_end()
-            except Exception:
-                pass
-
         out = executor(x, timestep, context, opts, **kwargs)
 
         if call_state.capture_probes and (call_state.captured_face is not None or call_state.captured_smear is not None):
@@ -254,8 +245,17 @@ class TemporalHourglassEngine:
             x0_fp = call_state.video_fp
             if torch.is_tensor(vid_x) and torch.is_tensor(out_vid) and vid_x.shape == out_vid.shape:
                 try:
-                    x0_est = vid_x.detach().cpu().float() - sigma * out_vid.detach().cpu().float()
-                    x0_fp = _probes.latent_fingerprint(x0_est) or x0_fp
+                    # Sample the exact 512 fingerprint elements before moving to CPU (avoids full-tensor copy).
+                    import hashlib as _hl
+
+                    v_flat = vid_x.detach().reshape(-1)
+                    o_flat = out_vid.detach().reshape(-1)
+                    stride = max(1, v_flat.numel() // 512)
+                    s_vec = (v_flat[::stride][:512].float() - sigma * o_flat[::stride][:512].float()).to("cpu").contiguous()
+                    fh = _hl.sha1()
+                    fh.update(str(tuple(vid_x.shape)).encode("ascii"))
+                    fh.update(s_vec.numpy().tobytes())
+                    x0_fp = fh.hexdigest()[:16] or x0_fp
                 except Exception as exc:
                     logging.debug("[MiniMaxH3TemporalHourglass] x0 fingerprint fallback: %s", exc)
             _probes.store_pass1_probes(
@@ -415,7 +415,8 @@ class TemporalHourglassEngine:
             # Mode `temporal_light_kv`: native Q & MLP everywhere; rotating time-slice K/V on middle blocks.
             if self.mode == "temporal_light_kv":
                 if block_index == self.begin:
-                    state.light_plan = self._build_plan_for_call(state, args)
+                    with comfy.model_prefetch.pause_malloc_graph():
+                        state.light_plan = self._build_plan_for_call(state, args)
                     if state.light_plan is not None:
                         self._log_once(
                             ("light_kv", state.pass_id, state.light_plan.native_count, state.light_plan.merged_count),
@@ -427,7 +428,8 @@ class TemporalHourglassEngine:
                             self.stop,
                         )
                 if state.light_plan is not None and self.begin <= block_index <= self.stop:
-                    keys, log_sizes = state.light_plan.rotating_kv_selection(block_index, state.va, args["img"].device)
+                    with comfy.model_prefetch.pause_malloc_graph():
+                        keys, log_sizes = state.light_plan.rotating_kv_selection(block_index, state.va, args["img"].device)
                     inner_opts = {
                         **opts,
                         "optimized_attention_override": make_light_kv_attention_override(keys, log_sizes),
@@ -438,39 +440,42 @@ class TemporalHourglassEngine:
                     else:
                         out = extra["original_block"](light_args)
                     if block_index == self.stop:
-                        state.light_plan = None
+                        with comfy.model_prefetch.pause_malloc_graph():
+                            state.light_plan = None
                     return out
                 return _call_prev(args, extra)
 
             # Standard Hourglass merge at `self.begin`, run merged blocks `begin..stop`, residual split at `self.stop`.
             if block_index == self.begin and self.begin <= self.stop:
-                plan = self._build_plan_for_call(state, args)
+                with comfy.model_prefetch.pause_malloc_graph():
+                    plan = self._build_plan_for_call(state, args)
                 if plan is not None:
-                    h = args["img"]
-                    layout = args["layout"]
-                    va, vb, _ = layout.segments[-1]
-                    fine = h[va:vb].clone()
-                    merged_in = plan.merge_tokens(fine)
-                    merged_pos = torch.cat((layout.position_ids[:va], plan.merge_positions(layout.position_ids[va:vb])), dim=0)
-                    rope_freqs = rope_rotation_table(self.dm.rope_freqs(merged_pos, h.device), h.dtype)
-                    seg_a, _, row = args["mod_segments"][-1]
-                    if torch.is_tensor(row):
-                        row = plan.merge_mask_rows(row)
-                    mod_segments = [*args["mod_segments"][:-1], (seg_a, seg_a + int(merged_in.shape[0]), row)]
-                    merged_layout = _make_merged_layout(layout, va, int(merged_in.shape[0]))
-                    h_in = torch.cat((h[:va], merged_in), dim=0)
+                    with comfy.model_prefetch.pause_malloc_graph():
+                        h = args["img"]
+                        layout = args["layout"]
+                        va, vb, _ = layout.segments[-1]
+                        fine = h[va:vb].clone()
+                        merged_in = plan.merge_tokens(fine)
+                        merged_pos = torch.cat((layout.position_ids[:va], plan.merge_positions(layout.position_ids[va:vb])), dim=0)
+                        rope_freqs = rope_rotation_table(self.dm.rope_freqs(merged_pos, h.device), h.dtype)
+                        seg_a, _, row = args["mod_segments"][-1]
+                        if torch.is_tensor(row):
+                            row = plan.merge_mask_rows(row)
+                        mod_segments = [*args["mod_segments"][:-1], (seg_a, seg_a + int(merged_in.shape[0]), row)]
+                        merged_layout = _make_merged_layout(layout, va, int(merged_in.shape[0]))
+                        h_in = torch.cat((h[:va], merged_in), dim=0)
 
-                    state.active_plan = plan
-                    # Offload residual anchors to CPU RAM on >50K single-window sequences to free ~1.85 GB GPU VRAM.
-                    offload_res = int(fine.shape[0]) > 50_000 and fine.device.type == "cuda"
-                    state.fine = fine.to("cpu") if offload_res else fine
-                    state.merged_in = merged_in.to("cpu") if offload_res else merged_in
-                    state.va = int(va)
-                    state.mod_segments = mod_segments
-                    state.rope_freqs = rope_freqs
-                    state.merged_layout = merged_layout
-                    if self.temporal_light_blocks > 0:
-                        state.light_plan = plan
+                        state.active_plan = plan
+                        # Offload residual anchors to CPU RAM on >50K single-window sequences to free ~1.85 GB GPU VRAM.
+                        offload_res = int(fine.shape[0]) > 50_000 and fine.device.type == "cuda"
+                        state.fine = fine.to("cpu") if offload_res else fine
+                        state.merged_in = merged_in.to("cpu") if offload_res else merged_in
+                        state.va = int(va)
+                        state.mod_segments = mod_segments
+                        state.rope_freqs = rope_freqs
+                        state.merged_layout = merged_layout
+                        if self.temporal_light_blocks > 0:
+                            state.light_plan = plan
                     self._log_once(
                         ("merge", state.pass_id, self.mode, plan.native_count, plan.merged_count, plan.frozen_compressed),
                         "[MiniMaxH3TemporalHourglass] Pass-%d %s: %d -> %d video tokens (%.2fx fewer, frozen_groups=%d) across blocks %d..%d.",
@@ -492,7 +497,8 @@ class TemporalHourglassEngine:
                 and self.temporal_light_blocks > 0
                 and self.stop < block_index <= self.stop + self.temporal_light_blocks
             ):
-                keys, log_sizes = state.light_plan.rotating_kv_selection(block_index, state.va, args["img"].device)
+                with comfy.model_prefetch.pause_malloc_graph():
+                    keys, log_sizes = state.light_plan.rotating_kv_selection(block_index, state.va, args["img"].device)
                 inner_opts = {
                     **opts,
                     "optimized_attention_override": make_light_kv_attention_override(keys, log_sizes),
@@ -503,7 +509,8 @@ class TemporalHourglassEngine:
                 else:
                     out = extra["original_block"](light_args)
                 if block_index == self.stop + self.temporal_light_blocks:
-                    state.light_plan = None
+                    with comfy.model_prefetch.pause_malloc_graph():
+                        state.light_plan = None
                 return out
             else:
                 return _call_prev(args, extra)
@@ -528,17 +535,19 @@ class TemporalHourglassEngine:
                 h_out = extra["original_block"](inner_args)["img"]
 
             if block_index == self.stop:
-                va = state.va
-                fine_dev = state.fine.to(h_out.device) if state.fine.device != h_out.device else state.fine
-                merged_in_dev = state.merged_in.to(h_out.device) if state.merged_in.device != h_out.device else state.merged_in
-                restored = state.active_plan.split_residual(fine_dev, merged_in_dev, h_out[va:])
-                h_out = torch.cat((h_out[:va], restored), dim=0)
-                state.active_plan = None
-                state.fine = None
-                state.merged_in = None
-                state.mod_segments = None
-                state.rope_freqs = None
-                state.merged_layout = None
+                with comfy.model_prefetch.pause_malloc_graph():
+                    va = state.va
+                    fine_dev = state.fine.to(h_out.device) if state.fine.device != h_out.device else state.fine
+                    merged_in_dev = state.merged_in.to(h_out.device) if state.merged_in.device != h_out.device else state.merged_in
+                    restored = state.active_plan.split_residual(fine_dev, merged_in_dev, h_out[va:])
+                    h_out = torch.cat((h_out[:va], restored), dim=0)
+                    state.active_plan = None
+                    state.fine = None
+                    state.merged_in = None
+                    state.mod_segments = None
+                    state.rope_freqs = None
+                    state.merged_layout = None
+                    del fine_dev, merged_in_dev, restored
             return {"img": h_out}
 
         return _patch

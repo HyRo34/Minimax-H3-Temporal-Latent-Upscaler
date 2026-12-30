@@ -609,20 +609,30 @@ class MiniMaxH3FastPatch(io.ComfyNode):
         # with bit-identical math and zero malloc_graph breaks, keeping 3-5s dilated 768p clips full-context on 8 GB GPUs.
         try:
             from comfy.ldm.minimax.model import MLP as _H3MLP
+            from .bypass_lora import linear_input_act_bypass_safe as _lia_safe
+
             if not getattr(_H3MLP, "_h3_chunked_mlp_patched", False):
-                _orig_mlp_fwd = _H3MLP.forward
+                def _mlp_chunk_for_device(dev):
+                    if dev is not None and dev.type == "cuda" and torch.cuda.is_available():
+                        try:
+                            if torch.cuda.get_device_properties(dev).total_memory > int(12.5 * (1024 ** 3)):
+                                return 16384
+                        except Exception:
+                            pass
+                    return 8192
 
                 def _h3_chunked_mlp_forward(self, x):
                     n = x.shape[0]
-                    if n <= 8192:
-                        return _orig_mlp_fwd(self, x)
+                    chunk = _mlp_chunk_for_device(x.device)
+                    if n <= chunk:
+                        return _lia_safe(self.fc2, self.fc1(x), "swiglu")
                     if not torch.is_grad_enabled():
-                        for i in range(0, n, 4096):
-                            x[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
+                        for i in range(0, n, chunk):
+                            x[i:i + chunk] = _lia_safe(self.fc2, self.fc1(x[i:i + chunk]), "swiglu")
                         return x
                     out = torch.empty_like(x)
-                    for i in range(0, n, 4096):
-                        out[i:i + 4096] = comfy.ops.linear_input_act(self.fc2, self.fc1(x[i:i + 4096]), "swiglu")
+                    for i in range(0, n, chunk):
+                        out[i:i + chunk] = _lia_safe(self.fc2, self.fc1(x[i:i + chunk]), "swiglu")
                     return out
 
                 _H3MLP.forward = _h3_chunked_mlp_forward
@@ -943,7 +953,9 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                 _set_sparse_attr("topk_ratio", 0.16)
                             if ref_tok == 0 and getattr(sparse_patch, "sink_conditioning", "") in ("exact_kv_and_rows", "text_and_audio"):
                                 _set_sparse_attr("sink_conditioning", "exact_kv")
-                        should_unload_aux = (not is_refine and vram_gb <= 16.5) or (is_refine and total_tok > dense_budget)
+                        should_unload_aux = (not is_refine and vram_gb <= 16.5) or (
+                            is_refine and (vram_gb <= 10.5 or total_tok > dense_budget)
+                        )
                         if should_unload_aux:
                             try:
                                 cur_mp = guider.model_patcher
@@ -955,7 +967,17 @@ class MiniMaxH3FastPatch(io.ComfyNode):
                                     cls_name = lm.model.model.__class__.__name__ if getattr(lm.model, "model", None) is not None else ""
                                     if cls_name == "MiniMaxH3":
                                         continue
-                                    is_te_or_aux = (not is_refine) or cls_name in ("MiniMaxH3LatentUpscaler", "TaoMateSpatialLatentUpscaler", "H3CausalSpatialLatentUpscaler", "LBH2DSpatialLatentUpscaler", "MiniMaxH3AudioVAE", "MiniMaxH3VideoVAE", "MiniMaxH3CrispVideoVAE", "AutoencoderKL")
+                                    is_te_or_aux = (not is_refine) or cls_name in (
+                                        "MiniMaxH3TEModel_",
+                                        "MiniMaxH3LatentUpscaler",
+                                        "TaoMateSpatialLatentUpscaler",
+                                        "H3CausalSpatialLatentUpscaler",
+                                        "LBH2DSpatialLatentUpscaler",
+                                        "MiniMaxH3AudioVAE",
+                                        "MiniMaxH3VideoVAE",
+                                        "MiniMaxH3CrispVideoVAE",
+                                        "AutoencoderKL",
+                                    )
                                     if is_te_or_aux:
                                         lm.model_unload()
                                         model_management.current_loaded_models.pop(idx_m)

@@ -27,6 +27,27 @@ def _pause_malloc_graph():
     except Exception:
         return contextlib.nullcontext()
 
+
+def linear_input_act_bypass_safe(linear, x, input_act="swiglu", act_weight=None, act_eps=0.0,
+                                 residual=None, residual_scale=None):
+    """Run `comfy.ops.linear_input_act` while preserving fused SwiGLU+ConvRot+INT8 when step-gated LoRA is off."""
+    import comfy.ops
+
+    hk = getattr(linear, "_h3_bypass_hook", None)
+    if hk is not None and getattr(linear, "comfy_force_forward", False) and not hk.has_active_step_entries():
+        linear.comfy_force_forward = False
+        try:
+            return comfy.ops.linear_input_act(
+                linear, x, input_act, act_weight=act_weight, act_eps=act_eps,
+                residual=residual, residual_scale=residual_scale,
+            )
+        finally:
+            linear.comfy_force_forward = True
+    return comfy.ops.linear_input_act(
+        linear, x, input_act, act_weight=act_weight, act_eps=act_eps,
+        residual=residual, residual_scale=residual_scale,
+    )
+
 _BYPASS_LORA_STATE_CACHE = {}
 _BYPASS_LORA_CACHE_MAX = 4
 
@@ -403,6 +424,8 @@ class _MultiBypassForwardHook:
             if self.original_forward is not None:
                 self.module.forward = self.original_forward
                 self.module.comfy_force_forward = self.original_force_forward
+                if getattr(self.module, "_h3_bypass_hook", None) is self:
+                    self.module._h3_bypass_hook = None
                 self.original_forward = None
             self._active_key = ()
             return True
@@ -485,9 +508,26 @@ class _MultiBypassForwardHook:
             self.original_forward = self.module.forward
             self.original_force_forward = getattr(self.module, "comfy_force_forward", False)
             self.module.comfy_force_forward = True
+            self.module._h3_bypass_hook = self
             self.module.forward = self._forward
         self._active_key = active_indices
         return True
+
+    def has_active_step_entries(self) -> bool:
+        entries = self.gpu_entries
+        if not entries:
+            return False
+        if not self.has_step_gated:
+            return True
+        pass_id, _ = _get_active_pass_context()
+        step_sigma = _H3_CURRENT_STEP_SIGMA[0]
+        for entry in entries:
+            gm = entry[-2]
+            if gm not in _STEP_GATED_MODES:
+                return True
+            if _step_gate_weight(gm, entry[-1], pass_id, step_sigma) > 1e-4:
+                return True
+        return False
 
     def _forward(self, x, *args, **kwargs):
         base_out = self.original_forward(x, *args, **kwargs)
@@ -582,6 +622,8 @@ class _MultiBypassForwardHook:
         if self.original_forward is not None:
             self.module.forward = self.original_forward
             self.module.comfy_force_forward = self.original_force_forward
+            if getattr(self.module, "_h3_bypass_hook", None) is self:
+                self.module._h3_bypass_hook = None
             self.original_forward = None
         self.gpu_entries = None
         self.injected = False
