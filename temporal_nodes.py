@@ -22,6 +22,8 @@ from .helpers import (
     _latent_norm_preserving_unsharp,
     _pick_default_temporal_checkpoint,
     _reencode_hd_refs_and_keyframes,
+    _remap_audio_latent_between_holds,
+    _resolve_decimator_checkpoint,
     _resolve_folder_file,
     _resolve_spatial_checkpoint,
     _spatial_checkpoint_options,
@@ -62,7 +64,10 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
 
     @classmethod
     def define_schema(cls):
-        models = folder_paths.get_filename_list(TEMPORAL_MODELS)
+        models = [
+            name for name in folder_paths.get_filename_list(TEMPORAL_MODELS)
+            if "decimator" not in name.lower()
+        ]
         default_ckpt = _pick_default_temporal_checkpoint(models)
         return io.Schema(
             node_id="MiniMaxH3TemporalUpscaler",
@@ -179,6 +184,24 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         "(auto-disabled on camera pans). Pairs with MiniMaxH3TemporalHourglass Frozen-Context compression."
                     ),
                 ),
+                io.Combo.Input(
+                    "pre_decimate",
+                    options=[
+                        "off",
+                        "neural_smart_budget (fast + max quality)",
+                        "neural_1x (zero-VAE fast Pass 3)",
+                        "neural_cap_2x (balanced)",
+                    ],
+                    default="off",
+                    optional=True,
+                    tooltip=(
+                        "Zero-VAE neural latent temporal decimation before Pass-3 spatial upscaling "
+                        "(uses minimax_h3_latent_decimator_v2_bf16.safetensors in models/h3_temporal_models/). "
+                        "'neural_smart_budget' selectively compresses only the lowest-motion dilated blocks so Pass 3 "
+                        "never adds extra context windows while keeping the hottest 4x/3x/2x bursts 100% native dilated; "
+                        "'neural_cap_2x' caps all bursts at 2x; 'neural_1x' compresses everything to 1x real-time."
+                    ),
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="samples"),
@@ -276,7 +299,7 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                 spatial_scale=1.0, spatial_checkpoint="auto", manual_ranges="", four_x_method="auto",
                 latent_sharpen=0.0, vae=None, first_frame=None, last_frame=None,
                 guide_latent=None, hold_map_override="", ref_image_3=None, rf_steps="auto",
-                spatial_motion_mask="off"):
+                spatial_motion_mask="off", pre_decimate="off"):
         parsed_rf_steps = _parse_rf_steps(rf_steps)
         video = _video(samples)
         src_audio = _audio(samples)
@@ -295,6 +318,8 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
         windows = []
         dilation = 1
         override_holds = None
+        passthrough_dilated_holds = None
+        pre_dec_note = None
         if isinstance(hold_map_override, str) and hold_map_override.strip().startswith("{"):
             try:
                 ov_data = json.loads(hold_map_override)
@@ -303,8 +328,213 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                     if len(ov_h) == world_len:
                         override_holds = ov_h
                         detector_note = f"Hold-map override ({len(ov_h)}f -> {sum(ov_h)}f)."
+                    elif sum(ov_h) == world_len and len(ov_h) < world_len and any(h > 1 for h in ov_h):
+                        passthrough_dilated_holds = ov_h
             except (json.JSONDecodeError, TypeError, ValueError):
                 override_holds = None
+
+        if (
+            passthrough_dilated_holds is not None
+            and motion_mode == "off (spatial only)"
+            and pre_decimate in (
+                "neural_smart_budget (fast + max quality)",
+                "neural_1x (zero-VAE fast Pass 3)",
+                "neural_cap_2x (balanced)",
+            )
+        ):
+            dec_path, dec_name = _resolve_decimator_checkpoint()
+            if dec_path is None:
+                logging.warning(
+                    "[MiniMaxH3TemporalUpscaler] pre_decimate='%s' requested but no *decimator*.safetensors "
+                    "found in ComfyUI/models/h3_temporal_models/; keeping dilated latent.",
+                    pre_decimate,
+                )
+            else:
+                from .decimator import compute_pass3_token_budget, load_latent_decimator
+
+                is_smart_budget = "smart_budget" in pre_decimate
+                max_dil_keep = 1 if "1x" in pre_decimate else 2
+                src_t_before = int(video.shape[2])
+                src_f_before = world_len
+                dec_dev = model_management.get_torch_device()
+                budget_note = ""
+                kept_dils = None
+                t_budget = None
+                dec_model = None
+                dst_holds = passthrough_dilated_holds
+                if is_smart_budget:
+                    vram_gb = 8.0
+                    if dec_dev.type == "cuda" and torch.cuda.is_available():
+                        vram_gb = float(torch.cuda.get_device_properties(dec_dev).total_memory) / (1024.0 ** 3)
+                    extra_res_gb = 0.0
+                    try:
+                        extra_res_gb = max(0.0, (float(model_management.extra_reserved_memory()) / (1024.0 ** 3)) - 2.0)
+                    except Exception:
+                        pass
+                    tgt_hw_est = _target_latent_hw(video, float(spatial_scale or 1.0))
+                    t_budget = compute_pass3_token_budget(
+                        len(passthrough_dilated_holds), tgt_hw_est, vram_gb=vram_gb,
+                        has_active_lora=True, stream_mult=1.28, extra_reserved_gb=extra_res_gb,
+                    )
+                    if src_t_before <= t_budget:
+                        pre_dec_note = (
+                            f"Zero-VAE neural pre-decimate skipped ({src_t_before}t already <= Pass-3 budget {t_budget}t)."
+                        )
+                        logging.info("[MiniMaxH3TemporalUpscaler] %s", pre_dec_note)
+                    else:
+                        dec_model = load_latent_decimator(dec_path, dec_dev)
+                        video, dst_holds, kept_dils = dec_model.decimate_clip_smart_budget(
+                            video, passthrough_dilated_holds, t_budget=t_budget, run_device=dec_dev
+                        )
+                        budget_note = f", budget<={t_budget}t, dils={kept_dils}"
+                else:
+                    dec_model = load_latent_decimator(dec_path, dec_dev)
+                    video, dst_holds = dec_model.decimate_clip(
+                        video, passthrough_dilated_holds, max_dilation=max_dil_keep, run_device=dec_dev
+                    )
+                if dec_model is not None and src_audio is not None:
+                    tgt_aud_t = _timeline._audio_latent_t(sum(dst_holds))
+                    src_audio = _remap_audio_latent_between_holds(
+                        src_audio, passthrough_dilated_holds, dst_holds, tgt_aud_t
+                    ).to(src_audio)
+                if dec_model is not None and guide_latent is not None and isinstance(guide_latent, dict) and "samples" in guide_latent:
+                    g_vid_in = _video(guide_latent)
+                    if int(g_vid_in.shape[2]) == src_t_before:
+                        if kept_dils is not None:
+                            g_vid_dec, _, _ = dec_model.decimate_clip_smart_budget(
+                                g_vid_in, passthrough_dilated_holds, t_budget=src_t_before,
+                                run_device=dec_dev, target_dils_override=kept_dils,
+                            )
+                        else:
+                            g_vid_dec, _ = dec_model.decimate_clip(
+                                g_vid_in, passthrough_dilated_holds, max_dilation=max_dil_keep, run_device=dec_dev
+                            )
+                        g_aud_in = _audio(guide_latent)
+                        guide_latent = dict(guide_latent)
+                        if g_aud_in is not None:
+                            tgt_ga = _timeline._audio_latent_t(sum(dst_holds))
+                            g_aud_dec = _remap_audio_latent_between_holds(
+                                g_aud_in, passthrough_dilated_holds, dst_holds, tgt_ga
+                            ).to(g_aud_in)
+                            guide_latent["samples"] = NestedTensor((g_vid_dec, g_aud_dec))
+                        else:
+                            guide_latent["samples"] = g_vid_dec
+                if dec_model is not None and conditioning:
+                    src_f_map = [wf for wf, h in enumerate(passthrough_dilated_holds) for _ in range(int(h))]
+
+                    def _decimate_sub_kf(kf_lat_in, sub_snapped_in, start_base_f):
+                        if kept_dils is not None:
+                            n_sub_blks = (len(sub_snapped_in) - 5) // 17
+                            sub_target = []
+                            valid_sub = True
+                            for sb in range(n_sub_blks):
+                                d_s = int(sub_snapped_in[sb * 17])
+                                idx_b = min(len(dst_holds) - 1, start_base_f + sb * 17)
+                                d_d = int(dst_holds[idx_b])
+                                if d_d > d_s or (d_d != d_s and d_d != 1 and not (d_s == 4 and d_d == 2)):
+                                    valid_sub = False
+                                    break
+                                sub_target.append(d_d)
+                            if valid_sub:
+                                sub_lat, sub_dst_h, _ = dec_model.decimate_clip_smart_budget(
+                                    kf_lat_in, sub_snapped_in, t_budget=int(kf_lat_in.shape[2]),
+                                    run_device=dec_dev, target_dils_override=sub_target,
+                                )
+                                return sub_lat, sub_dst_h
+                        return dec_model.decimate_clip(
+                            kf_lat_in, sub_snapped_in, max_dilation=max_dil_keep, run_device=dec_dev
+                        )
+
+                    remapped_cond = []
+                    for emb, meta in conditioning:
+                        opts = dict(meta)
+                        kfs = meta.get("minimax_keyframes")
+                        if kfs:
+                            new_kfs = []
+                            for kf in kfs:
+                                upd = dict(kf)
+                                r_idx = kf.get("resolved_frame_index")
+                                wf_start = 0
+                                if r_idx is not None:
+                                    wf_start = src_f_map[max(0, min(len(src_f_map) - 1, int(r_idx)))] if src_f_map else 0
+                                    mapped_f = _timeline.remap_frame_index_between_holds(
+                                        int(r_idx), passthrough_dilated_holds, dst_holds
+                                    )
+                                    upd["resolved_frame_index"] = mapped_f
+                                    if isinstance(kf.get("frame_index"), int) and int(kf["frame_index"]) >= 0:
+                                        upd["frame_index"] = mapped_f
+                                kf_lat = kf.get("latent")
+                                if kf_lat is not None and int(kf_lat.shape[2]) > 1:
+                                    kf_t = int(kf_lat.shape[2])
+                                    if kf_t == src_t_before:
+                                        if kept_dils is not None:
+                                            upd["latent"], _, _ = dec_model.decimate_clip_smart_budget(
+                                                kf_lat, passthrough_dilated_holds, t_budget=src_t_before,
+                                                run_device=dec_dev, target_dils_override=kept_dils,
+                                            )
+                                        else:
+                                            upd["latent"], _ = dec_model.decimate_clip(
+                                                kf_lat, passthrough_dilated_holds, max_dilation=max_dil_keep, run_device=dec_dev
+                                            )
+                                    elif isinstance(kf.get("hd_sub_holds"), list) and len(kf["hd_sub_holds"]) >= 5:
+                                        sub_h = [max(1, int(hv)) for hv in kf["hd_sub_holds"]]
+                                        sub_snapped = _timeline._snap_holds(sub_h)
+                                        if (sum(sub_snapped) - 5) // 17 * 5 + 2 == kf_t:
+                                            upd["latent"], sub_dst = _decimate_sub_kf(kf_lat, sub_snapped, wf_start)
+                                            upd["hd_sub_holds"] = sub_dst
+                                            if kf.get("audio_latent") is not None:
+                                                kf_aud = kf["audio_latent"]
+                                                upd["audio_latent"] = _remap_audio_latent_between_holds(
+                                                    kf_aud, sub_snapped, sub_dst, _timeline._audio_latent_t(sum(sub_dst))
+                                                ).to(kf_aud)
+                                    elif (kf_t - 2) % 5 == 0:
+                                        # Fallback: locate matching sub-hold slice starting at wf_start
+                                        kf_dil_f = (kf_t - 2) // 5 * 17 + 5
+                                        sub_slice, acc_f = [], 0
+                                        for hv in passthrough_dilated_holds[wf_start:]:
+                                            sub_slice.append(int(hv))
+                                            acc_f += int(hv)
+                                            if acc_f >= kf_dil_f and len(sub_slice) >= 5 and (len(sub_slice) - 5) % 17 == 0:
+                                                break
+                                        if sub_slice and (len(sub_slice) - 5) % 17 == 0:
+                                            sub_snapped = _timeline._snap_holds(sub_slice)
+                                            if (sum(sub_snapped) - 5) // 17 * 5 + 2 == kf_t:
+                                                upd["latent"], sub_dst = _decimate_sub_kf(kf_lat, sub_snapped, wf_start)
+                                                if kf.get("audio_latent") is not None:
+                                                    kf_aud = kf["audio_latent"]
+                                                    upd["audio_latent"] = _remap_audio_latent_between_holds(
+                                                        kf_aud, sub_snapped, sub_dst, _timeline._audio_latent_t(sum(sub_dst))
+                                                    ).to(kf_aud)
+                                new_kfs.append(upd)
+                            opts["minimax_keyframes"] = sorted(
+                                new_kfs, key=lambda item: item.get("resolved_frame_index", 0)
+                            )
+                        remapped_cond.append([emb, opts])
+                    conditioning = remapped_cond
+                if dec_model is not None and dec_dev.type != "cpu":
+                    dec_model.to(device="cpu")
+                if dec_model is not None:
+                    world_len = (int(video.shape[2]) - 2) // 5 * 17 + 5
+                    block_count = (int(video.shape[2]) - 2) // 5 + 1
+                    spatial_diff_map = compute_spatial_motion_grid(video)
+                    passthrough_dilated_holds = dst_holds
+                    pre_dec_note = (
+                        f"Zero-VAE neural pre-decimate ({pre_decimate}, {dec_name}{budget_note}): "
+                        f"{src_t_before}t ({src_f_before}f) -> {int(video.shape[2])}t ({world_len}f)."
+                    )
+                    logging.info("[MiniMaxH3TemporalUpscaler] %s", pre_dec_note)
+                    if upstream_meta is not None:
+                        dec_block_dils = [
+                            int(dst_holds[min(b * 17, len(dst_holds) - 1)])
+                            for b in range((len(dst_holds) - 5) // 17 + 1)
+                        ]
+                        upstream_meta = {
+                            **upstream_meta,
+                            "block_dilations": dec_block_dils,
+                            "holds": dst_holds,
+                            "t_dil": int(video.shape[2]),
+                            "diff_map": spatial_diff_map,
+                        }
 
         if override_holds is not None:
             block_dilations = [override_holds[min(b * 17, world_len - 1)] for b in range(block_count)]
@@ -433,9 +663,11 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             passthrough["samples"] = NestedTensor((video, aud_out))
             passthrough["noise_mask"] = NestedTensor((zero_v, zero_a))
             est_tokens = _estimate_pass2_tokens(video, aud_out)
-            used = json.dumps({"holds": holds, "world_len": world_len, "spatial_scale": 1.0})
+            out_holds = passthrough_dilated_holds if passthrough_dilated_holds is not None else holds
+            used = json.dumps({"holds": out_holds, "world_len": len(out_holds), "spatial_scale": 1.0})
             report = (
-                (detector_note + "\n" if detector_note else "")
+                (pre_dec_note + "\n" if pre_dec_note else "")
+                + (detector_note + "\n" if detector_note else "")
                 + f"Calm 1x passthrough ({world_len}f, ~{est_tokens:,} AV tokens): Pass 2 auto-skips in 0 steps."
             )
             logging.info("[MiniMaxH3TemporalUpscaler] %s", report.splitlines()[0])
@@ -768,9 +1000,15 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
             )
         if spatial_note:
             logging.info("[MiniMaxH3TemporalUpscaler] %s", spatial_note)
+        if pre_dec_note:
+            report = pre_dec_note + "\n" + report
 
+        used_obj = json.loads(used)
+        if passthrough_dilated_holds is not None and not needs_temporal:
+            used_obj["holds"] = passthrough_dilated_holds
+            used_obj["world_len"] = len(passthrough_dilated_holds)
         used = json.dumps({
-            **json.loads(used),
+            **used_obj,
             "checkpoint": checkpoint,
             "spatial_scale": spatial_scale,
             **({"spatial_checkpoint": spatial_name if use_decoupled_spatial else checkpoint} if needs_spatial else {}),

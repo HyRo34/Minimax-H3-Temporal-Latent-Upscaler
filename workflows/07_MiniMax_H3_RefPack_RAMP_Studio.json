@@ -1,8 +1,8 @@
 {
   "id": "minimax-h3-ultra-v2",
   "revision": 1,
-  "last_node_id": 114,
-  "last_link_id": 146,
+  "last_node_id": 115,
+  "last_link_id": 150,
   "nodes": [
     {
       "id": 82,
@@ -83,7 +83,8 @@
           "name": "BOOLEAN",
           "type": "BOOLEAN",
           "links": [
-            83
+            83,
+            147
           ]
         }
       ],
@@ -1782,6 +1783,24 @@
             "name": "rf_steps"
           },
           "link": null
+        },
+        {
+          "name": "spatial_motion_mask",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "spatial_motion_mask"
+          },
+          "link": null
+        },
+        {
+          "name": "pre_decimate",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "pre_decimate"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -1842,6 +1861,7 @@
         0.0,
         "",
         "auto",
+        "off",
         "off"
       ],
       "title": "Pass 2 \u2014 Adaptive 4x De-Smear (Zero Ghosting)"
@@ -2452,7 +2472,7 @@
           "type": "STRING",
           "links": [
             73,
-            88
+            148
           ]
         }
       ],
@@ -2605,6 +2625,24 @@
             "name": "rf_steps"
           },
           "link": null
+        },
+        {
+          "name": "spatial_motion_mask",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "spatial_motion_mask"
+          },
+          "link": null
+        },
+        {
+          "name": "pre_decimate",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "pre_decimate"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2629,7 +2667,9 @@
           "localized_name": "hold_map",
           "name": "hold_map",
           "type": "STRING",
-          "links": []
+          "links": [
+            149
+          ]
         },
         {
           "localized_name": "expanded_frames",
@@ -2662,7 +2702,8 @@
         0.0,
         "",
         "auto",
-        "off"
+        "off",
+        "neural_smart_budget (fast + max quality)"
       ],
       "title": "Pass 3 \u2014 1.6x Spatial Upscale + HD Refs (Auto: H3-Causal / TaoMate)"
     },
@@ -2964,7 +3005,7 @@
           "widget": {
             "name": "hold_map"
           },
-          "link": 88
+          "link": 150
         },
         {
           "localized_name": "trim_tail_padding",
@@ -4300,6 +4341,62 @@
         0.0,
         38
       ]
+    },
+    {
+      "id": 115,
+      "type": "ComfySwitchNode",
+      "pos": [
+        2360,
+        1395
+      ],
+      "size": [
+        370,
+        34
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 47,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "on_false",
+          "type": "STRING",
+          "link": 148
+        },
+        {
+          "name": "on_true",
+          "type": "STRING",
+          "link": 149
+        },
+        {
+          "name": "switch",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "switch"
+          },
+          "link": 147
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "STRING",
+          "links": [
+            150
+          ]
+        }
+      ],
+      "title": "INTERNAL \u2014 Final Hold Map Switch (480p / 768p)",
+      "properties": {
+        "Node name for S&R": "ComfySwitchNode",
+        "cnr_id": "comfy-core"
+      },
+      "widgets_values": [
+        false
+      ],
+      "color": "#333",
+      "bgcolor": "#222"
     }
   ],
   "links": [
@@ -4712,14 +4809,6 @@
       "VAE"
     ],
     [
-      88,
-      86,
-      0,
-      41,
-      2,
-      "STRING"
-    ],
-    [
       90,
       15,
       0,
@@ -5086,6 +5175,38 @@
       114,
       0,
       "MODEL"
+    ],
+    [
+      147,
+      56,
+      0,
+      115,
+      2,
+      "BOOLEAN"
+    ],
+    [
+      148,
+      86,
+      0,
+      115,
+      0,
+      "STRING"
+    ],
+    [
+      149,
+      48,
+      2,
+      115,
+      1,
+      "STRING"
+    ],
+    [
+      150,
+      115,
+      0,
+      41,
+      2,
+      "STRING"
     ]
   ],
   "groups": [
@@ -5158,7 +5279,7 @@
         2340,
         15,
         410,
-        1385
+        1430
       ],
       "color": "#7a4444",
       "font_size": 24,

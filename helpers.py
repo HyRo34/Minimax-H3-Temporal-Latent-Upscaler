@@ -259,6 +259,52 @@ def _stretch_audio_latent(src_audio, holds, target_len):
     return src_audio.index_select(-1, lo_dev).lerp(src_audio.index_select(-1, hi_dev), weight)
 
 
+def _remap_audio_latent_between_holds(src_audio, src_holds, dst_holds, target_len):
+    """Remap a dilated Pass-2 audio latent from `src_holds` clock onto a decimated `dst_holds` clock."""
+    world_len = len(src_holds)
+    if len(dst_holds) != world_len:
+        raise ValueError(f"Hold map world lengths differ ({world_len} vs {len(dst_holds)}).")
+    src_dil = sum(int(h) for h in src_holds)
+    dst_dil = sum(int(h) for h in dst_holds)
+    src_len = int(src_audio.shape[-1])
+    if src_len == target_len and src_holds == dst_holds:
+        return src_audio.clone()
+    if src_len == 0 or target_len == 0 or src_dil <= 0 or dst_dil <= 0:
+        return src_audio.new_zeros((*src_audio.shape[:-1], target_len))
+    src_h = torch.tensor(src_holds, dtype=torch.float64)
+    dst_h = torch.tensor(dst_holds, dtype=torch.float64)
+    src_cum = torch.zeros(world_len + 1, dtype=torch.float64)
+    dst_cum = torch.zeros(world_len + 1, dtype=torch.float64)
+    src_cum[1:] = torch.cumsum(src_h, dim=0)
+    dst_cum[1:] = torch.cumsum(dst_h, dim=0)
+    dst_frames = (torch.arange(target_len, dtype=torch.float64) + 0.5) * (dst_dil / float(target_len))
+    idx = torch.searchsorted(dst_cum[1:].contiguous(), dst_frames, right=True).clamp(0, world_len - 1)
+    frac = (dst_frames - dst_cum[idx]) / dst_h[idx].clamp_min(1.0)
+    src_frames = src_cum[idx] + frac * src_h[idx]
+    src_pos = (src_frames * (src_len / float(src_dil)) - 0.5).clamp(0.0, float(src_len - 1))
+    lo = torch.floor(src_pos).to(torch.long)
+    hi = (lo + 1).clamp(max=src_len - 1)
+    weight = (src_pos - lo.to(torch.float64)).to(device=src_audio.device, dtype=src_audio.dtype)
+    lo_dev = lo.to(src_audio.device)
+    hi_dev = hi.to(src_audio.device)
+    return src_audio.index_select(-1, lo_dev).lerp(src_audio.index_select(-1, hi_dev), weight)
+
+
+def _resolve_decimator_checkpoint():
+    """Return `(path, filename)` for the best available neural latent decimator in `h3_temporal_models`."""
+    files = (
+        folder_paths.get_filename_list(TEMPORAL_MODELS)
+        if TEMPORAL_MODELS in folder_paths.folder_names_and_paths
+        else []
+    )
+    preferred = [f for f in files if "decimator" in f.lower() and f.lower().endswith(".safetensors")]
+    if not preferred:
+        return None, None
+    preferred.sort(key=lambda s: ("v2" not in s.lower(), "v1" not in s.lower(), s.lower()))
+    name = preferred[0]
+    return _resolve_folder_file(TEMPORAL_MODELS, name), name
+
+
 def _target_latent_hw(video, spatial_scale):
     scale = float(spatial_scale or 1.0)
     h, w = int(video.shape[-2]), int(video.shape[-1])

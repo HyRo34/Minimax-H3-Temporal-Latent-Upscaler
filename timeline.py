@@ -4,6 +4,7 @@ Eliminates any external custom-node dependency by deriving audio token lengths
 directly from ComfyUI core's `comfy_extras.nodes_minimax_h3.temporal_shape`.
 """
 import bisect
+from itertools import accumulate
 import json
 
 import torch
@@ -171,3 +172,14 @@ def insert_temporal_latent(samples, hold_map_json):
     ]
     used = json.dumps({"holds": holds, "world_len": len(holds)})
     return out, {"samples": nm}, used, "\n".join(report_lines)
+
+
+def remap_frame_index_between_holds(frame_idx, src_holds, dst_holds):
+    """Map a frame index from `src_holds` dilated timeline onto `dst_holds` timeline."""
+    src_map = [wf for wf, h in enumerate(src_holds) for _ in range(int(h))]
+    dst_starts = list(accumulate((int(h) for h in dst_holds), initial=0))[:-1]
+    if not src_map or not dst_starts:
+        return int(frame_idx)
+    clamped = max(0, min(len(src_map) - 1, int(frame_idx)))
+    wf = min(len(dst_starts) - 1, src_map[clamped])
+    return int(dst_starts[wf])

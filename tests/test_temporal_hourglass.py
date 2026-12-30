@@ -35,7 +35,8 @@ def _install_standalone_comfy_stubs():
 
     class _StubInput:
         def __init__(self, *args, **kwargs):
-            pass
+            self.id = args[0] if args else kwargs.get("id")
+            self.options = kwargs.get("options", [])
 
     class _StubType:
         Input = staticmethod(lambda *a, **kw: _StubInput(*a, **kw))
@@ -725,6 +726,23 @@ class TestTemporalHourglass(unittest.TestCase):
                 self.assertEqual(len(opt_nodes[0]["widgets_values"]), 7)
                 self.assertTrue(opt_nodes[0]["widgets_values"][0])
                 self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][1]), 1.28, places=4)
+                self.assertEqual(len(nodes[36]["widgets_values"]), 11)
+                self.assertEqual(nodes[36]["widgets_values"][10], "off")
+                self.assertEqual(len(nodes[48]["widgets_values"]), 11)
+                self.assertEqual(
+                    nodes[48]["widgets_values"][10],
+                    "neural_smart_budget (fast + max quality)",
+                )
+                hm_sw = [
+                    n for n in wf["nodes"]
+                    if n.get("title") == "INTERNAL — Final Hold Map Switch (480p / 768p)"
+                ]
+                self.assertEqual(len(hm_sw), 1, f"{fname}: expected Final Hold Map Switch")
+                link_map = {l[0]: l for l in wf["links"]}
+                hm_in = next(i for i in nodes[41]["inputs"] if i["name"] == "hold_map")
+                self.assertEqual(link_map[hm_in["link"]][1], hm_sw[0]["id"])
+                on_true_in = next(i for i in hm_sw[0]["inputs"] if i["name"] == "on_true")
+                self.assertEqual((link_map[on_true_in["link"]][1], link_map[on_true_in["link"]][2]), (48, 2))
                 self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][2]), 0.0, places=4)
                 self.assertAlmostEqual(float(opt_nodes[0]["widgets_values"][3]), 0.0, places=4)
                 self.assertEqual(int(opt_nodes[0]["widgets_values"][4]), 8)
@@ -1325,6 +1343,93 @@ class TestTemporalHourglass(unittest.TestCase):
         m1 = torch.tensor([True, False, True, False], dtype=torch.bool)
         m2 = torch.tensor([False, True, False, True], dtype=torch.bool)
         self.assertNotEqual(fp_mod_h3._mask_fingerprint(m1), fp_mod_h3._mask_fingerprint(m2))
+
+    def test_neural_latent_decimator_shapes_and_k0_identity(self):
+        import h3_latent_4x_tools.decimator as dec_mod
+        import h3_latent_4x_tools.helpers as helpers_mod
+        import h3_latent_4x_tools.timeline as tl_mod
+
+        model = dec_mod.MiniMaxH3LatentDecimator(base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32).eval()
+        # Mixed 1x/2x/3x/4x/1x across 5 blocks + 5f tail (90 base frames = 27 base tokens, 57 dilated tokens)
+        block_dils = [1, 2, 3, 4, 1]
+        holds = [d for d in block_dils for _ in range(17)] + [1] * 5
+        t_src = (sum(holds) - 5) // 17 * 5 + 2
+        # Non-multiple-of-4 spatial size (14x22) verifies automatic padding/unpadding
+        vid = torch.randn(1, 24, t_src, 14, 22)
+
+        out_1x, dst_1x = model.decimate_clip(vid, holds, max_dilation=1)
+        self.assertEqual(tuple(out_1x.shape), (1, 24, 27, 14, 22))
+        self.assertEqual(dst_1x, [1] * 90)
+        # Verify k0 tokens are bit-identical at every block boundary (0, 5, 15, 30, 50, 55)
+        for b_out, t_in in enumerate([0, 5, 15, 30, 50, 55]):
+            self.assertTrue(torch.equal(out_1x[:, :, b_out * 5], vid[:, :, t_in]))
+        # Zero-init residual head equals exact center-slice anchor at step 0
+        self.assertTrue(torch.equal(out_1x[:, :, 5 + 1], vid[:, :, 5 + 2]))
+        self.assertTrue(torch.equal(out_1x[:, :, 15 + 1], vid[:, :, 30 + 3]))
+
+        out_2x, dst_2x = model.decimate_clip(vid, holds, max_dilation=2)
+        self.assertEqual(tuple(out_2x.shape), (1, 24, 32, 14, 22))
+        self.assertTrue(torch.equal(out_2x[:, :, 15], vid[:, :, 30]))
+        self.assertTrue(torch.equal(out_2x[:, :, 20], vid[:, :, 40]))
+
+        aud = torch.randn(1, 32, 2, 160)
+        aud_dec = helpers_mod._remap_audio_latent_between_holds(aud, holds, dst_1x, 100)
+        self.assertEqual(tuple(aud_dec.shape), (1, 32, 2, 100))
+        self.assertEqual(tl_mod.remap_frame_index_between_holds(102, holds, dst_1x), 51)
+        # Verify _resolve_decimator_checkpoint runs cleanly without NameError
+        dec_path, dec_name = helpers_mod._resolve_decimator_checkpoint()
+        self.assertTrue(dec_path is None or isinstance(dec_name, str))
+
+        # Verify uniform full_2x / full_3x / full_4x with dilated 5-frame tail (d_tail > 1)
+        for d in (2, 3, 4):
+            full_holds = [d] * 39  # 2 full blocks + 5f tail all dilated
+            snapped = tl_mod._snap_holds(full_holds)
+            t_d = (sum(snapped) - 5) // 17 * 5 + 2
+            v_d = torch.randn(1, 24, t_d, 10, 14)
+            out_d, dst_d = model.decimate_clip(v_d, snapped, max_dilation=1)
+            self.assertEqual(tuple(out_d.shape), (1, 24, 12, 10, 14))
+            self.assertEqual(dst_d, [1] * 39)
+            self.assertTrue(torch.equal(out_d[:, :, 0], v_d[:, :, 0]))
+            self.assertTrue(torch.equal(out_d[:, :, 5], v_d[:, :, 5 * d]))
+            self.assertTrue(torch.equal(out_d[:, :, 10], v_d[:, :, 10 * d]))
+
+        # Verify Pass-2 checkpoint dropdown never exposes *decimator* weights
+        import h3_latent_4x_tools.temporal_nodes as tn_mod
+        schema = tn_mod.MiniMaxH3TemporalUpscaler.define_schema()
+        ckpt_inp = next(inp for inp in schema.inputs if getattr(inp, "id", None) == "checkpoint")
+        for opt in getattr(ckpt_inp, "options", []):
+            self.assertNotIn("decimator", opt.lower())
+
+        # Verify smart_budget preserves hottest 4x/3x bursts while packing into 2-window budget
+        # 10s clip (243f = 72t base, 14 blocks + 5f tail) at 1376x768 (48x86 latent) on 8 GB VRAM
+        b_768 = dec_mod.compute_pass3_token_budget(243, (48, 86), vram_gb=8.0, has_active_lora=True, stream_mult=1.28)
+        self.assertEqual(b_768, 107)
+        b_5s_768 = dec_mod.compute_pass3_token_budget(124, (48, 86), vram_gb=8.0, has_active_lora=True, stream_mult=1.28)
+        self.assertEqual(b_5s_768, 62)
+        b_1088 = dec_mod.compute_pass3_token_budget(243, (68, 120), vram_gb=8.0, has_active_lora=True, stream_mult=1.28)
+        self.assertEqual(b_1088, 87)
+        # Build a 147t dilated clip where block 10 (4x) and block 4 (3x) have huge motion, others low
+        dils_14 = [1, 1, 2, 2, 3, 2, 1, 2, 4, 1, 4, 2, 2, 2]
+        holds_10s = [d for d in dils_14 for _ in range(17)] + [1] * 5
+        t_147 = (sum(holds_10s) - 5) // 17 * 5 + 2
+        self.assertEqual(t_147, 147)
+        vid_10s = torch.zeros(1, 24, t_147, 8, 12)
+        # Inject strong stride-d motion into blk 10 (4x), blk 4 (3x), and blk 5 (2x)
+        # Offsets: b0:0, b1:5, b2:10, b3:20, b4:30(3x->15t), b5:45(2x->10t), b6:55, b7:60, b8:70(4x->20t), b9:90, b10:95(4x->20t)
+        vid_10s[:, :, 95:115] = torch.randn(1, 24, 20, 8, 12) * 4.0  # hottest 4x slash
+        vid_10s[:, :, 30:45] = torch.randn(1, 24, 15, 8, 12) * 3.0   # hot 3x leap
+        vid_10s[:, :, 45:55] = torch.randn(1, 24, 10, 8, 12) * 2.5   # hot 2x foreground blossom
+        vid_10s[:, :, 70:90] = torch.randn(1, 24, 20, 8, 12) * 3.0   # equal-score 4x lantern -> still prefers 4x->2x over 3x->1x
+        out_sb, holds_sb, kept_dils = model.decimate_clip_smart_budget(vid_10s, holds_10s, t_budget=b_768)
+        self.assertLessEqual(int(out_sb.shape[2]), 107)
+        self.assertEqual(len(holds_sb), 243)
+        self.assertEqual((sum(holds_sb) - 5) // 17 * 5 + 2, int(out_sb.shape[2]))
+        # Hottest 4x (b10), 3x (b4), and hottest 2x (b5) must stay 100% native dilated!
+        self.assertEqual(kept_dils[10], 4)
+        self.assertEqual(kept_dils[4], 3)
+        self.assertEqual(kept_dils[5], 2)
+        self.assertEqual(kept_dils[8], 2)  # moderate 4x halved to 2x
+        self.assertEqual(int(out_sb.shape[2]), 107)  # zero wasted budget!
 
 
 if __name__ == "__main__":

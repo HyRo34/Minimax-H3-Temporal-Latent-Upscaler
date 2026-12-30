@@ -2423,6 +2423,24 @@
             "name": "rf_steps"
           },
           "link": null
+        },
+        {
+          "name": "spatial_motion_mask",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "spatial_motion_mask"
+          },
+          "link": null
+        },
+        {
+          "name": "pre_decimate",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "pre_decimate"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2483,6 +2501,7 @@
         0.06,
         "",
         "auto",
+        "off",
         "off"
       ],
       "title": "JOINT PASS 2+3 \u2014 4x De-Smear + 1.6x HD Spatial + HD Refs"
