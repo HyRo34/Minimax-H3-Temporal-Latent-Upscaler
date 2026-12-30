@@ -1508,6 +1508,60 @@ class TestTemporalHourglass(unittest.TestCase):
         )
         self.assertEqual(kept_probed[12], 2)
 
+    def test_bypass_lora_runtime_dtype_and_malloc_graph_safety(self):
+        import contextlib
+        import h3_latent_4x_tools.bypass_lora as bl
+
+        # 1. Runtime upload dtype resolution: must follow activation dtype, NOT F16/I8 storage dtype
+        lin_adaln = torch.nn.Linear(8, 16, bias=True).to(torch.float16)
+        hk_adaln = bl._MultiBypassForwardHook(lin_adaln, [], mod_key="diffusion_model.blocks.0.adaln_proj.linear")
+        hk_adaln._compute_dtype = torch.bfloat16
+        hk_adaln._adaln_dtype = torch.float32
+        self.assertEqual(hk_adaln._resolve_upload_dtype(), torch.float32)
+
+        lin_vout = torch.nn.Linear(16, 8, bias=True).to(torch.bfloat16)
+        hk_vout = bl._MultiBypassForwardHook(lin_vout, [], mod_key="diffusion_model.final_layer.video_out")
+        hk_vout._compute_dtype = torch.bfloat16
+        self.assertEqual(hk_vout._resolve_upload_dtype(), torch.float32)
+
+        lin_mlp = torch.nn.Linear(16, 16, bias=False).to(torch.float16)
+        hk_mlp = bl._MultiBypassForwardHook(lin_mlp, [], mod_key="diffusion_model.blocks.0.mlp.fc1")
+        hk_mlp._compute_dtype = torch.bfloat16
+        self.assertEqual(hk_mlp._resolve_upload_dtype(), torch.bfloat16)
+
+        # 2. Variable-rank linear_lora + fallback cast must execute inside _pause_malloc_graph()
+        pause_calls = [0]
+        orig_pause = bl._pause_malloc_graph
+
+        @contextlib.contextmanager
+        def _fake_pause():
+            pause_calls[0] += 1
+            yield
+
+        try:
+            bl._pause_malloc_graph = _fake_pause
+            base_mod = torch.nn.Linear(8, 12, bias=False).to(torch.float32)
+            hk = bl._MultiBypassForwardHook(base_mod, [], mod_key="diffusion_model.blocks.3.attn.out_proj")
+            hk.original_forward = base_mod.forward
+            # Intentionally mismatched float16 weights to verify fallback cast ALSO pauses malloc_graph
+            up = torch.randn(12, 5, dtype=torch.float16)
+            down = torch.randn(5, 8, dtype=torch.float16)
+            hk.gpu_entries = [["linear_lora", up, down, 0.5, None, 0.0]]
+            x = torch.randn(2, 4, 8, dtype=torch.float32)
+            with torch.no_grad():
+                expected = base_mod(x) + 0.5 * ((x @ down.float().t()) @ up.float().t())
+                got = hk._forward(x)
+            self.assertTrue(torch.allclose(got, expected, atol=1e-5, rtol=1e-4))
+            # 2 fallback casts (up, down) + 1 variable-rank temp buffer pause = 3 pause entries
+            self.assertEqual(pause_calls[0], 3)
+            # Subsequent call with cached float32 weights only pauses for variable-rank temp buffer (+1)
+            with torch.no_grad():
+                got2 = hk._forward(x)
+            self.assertTrue(torch.allclose(got2, expected, atol=1e-5, rtol=1e-4))
+            self.assertEqual(pause_calls[0], 4)
+        finally:
+            bl._pause_malloc_graph = orig_pause
+
 
 if __name__ == "__main__":
     unittest.main()

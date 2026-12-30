@@ -1,4 +1,5 @@
 """Multi-Bypass LoRA stacking engine, pass-context tracking, and MiniMaxH3MultiBypassLoRA node."""
+import contextlib
 import logging
 import math
 from pathlib import Path
@@ -16,6 +17,15 @@ from comfy.nested_tensor import NestedTensor
 from comfy_api.latest import io
 
 from .helpers import CATEGORY, _resolve_folder_file
+
+
+def _pause_malloc_graph():
+    try:
+        import comfy.model_prefetch as _mp
+
+        return _mp.pause_malloc_graph()
+    except Exception:
+        return contextlib.nullcontext()
 
 _BYPASS_LORA_STATE_CACHE = {}
 _BYPASS_LORA_CACHE_MAX = 4
@@ -332,26 +342,46 @@ def _step_gate_weight(gate_mode, split_sigma, pass_id, step_sigma, ramp_hw=_TWO_
 class _MultiBypassForwardHook:
     """Single per-module bypass hook supporting N stacked LoRAs with chunked in-place addmm_ and clean VRAM eject."""
 
-    def __init__(self, module, entries):
+    def __init__(self, module, entries, mod_key=""):
         self.module = module
+        self.mod_key = str(mod_key or "")
         # entries: list of (adapter, strength, gate_mode, split_sigma)
         self.entries = list(entries)
         self.has_gated = any(e[2] is not None for e in self.entries)
         self.has_step_gated = any(e[2] in _STEP_GATED_MODES for e in self.entries)
         self.injected = False
         self._compute_dtype = None
+        self._adaln_dtype = None
         self._active_key = None
         self.original_forward = None
         self.original_force_forward = False
         self.gpu_entries = None
 
-    def inject(self, compute_dtype=None):
+    def inject(self, compute_dtype=None, adaln_dtype=None):
         if self.injected:
             return
         self.injected = True
         self._compute_dtype = compute_dtype
+        self._adaln_dtype = adaln_dtype
         pass_id, start_sigma = _get_active_pass_context()
         self.sync_for_pass(pass_id, start_sigma)
+
+    def _resolve_upload_dtype(self):
+        mk = self.mod_key
+        if mk.endswith(".adaln_proj.linear"):
+            if self._adaln_dtype in (torch.float32, torch.float16, torch.bfloat16):
+                return self._adaln_dtype
+            if self._compute_dtype in (torch.float32, torch.float16, torch.bfloat16):
+                return self._compute_dtype
+        if mk.endswith((".video_out", ".audio_out", ".video_patch_proj", ".audio_patch_proj")):
+            return torch.float32
+        if self._compute_dtype in (torch.float32, torch.float16, torch.bfloat16):
+            return self._compute_dtype
+        if hasattr(self.module, "weight") and self.module.weight is not None:
+            w_dt = self.module.weight.dtype
+            if w_dt in (torch.float32, torch.float16, torch.bfloat16):
+                return w_dt
+        return None
 
     def sync_for_pass(self, pass_id, start_sigma):
         if not self.injected:
@@ -381,13 +411,7 @@ class _MultiBypassForwardHook:
         import comfy.weight_adapter.lora as _lora_mod
 
         device = model_management.get_torch_device()
-        dtype = None
-        if hasattr(self.module, "weight") and self.module.weight is not None:
-            w_dt = self.module.weight.dtype
-            if w_dt in (torch.float32, torch.float16, torch.bfloat16):
-                dtype = w_dt
-        if dtype is None and self._compute_dtype in (torch.float16, torch.bfloat16):
-            dtype = self._compute_dtype
+        dtype = self._resolve_upload_dtype()
 
         mod_info = _bypass_mod.get_module_type_info(self.module)
         prepared = []
@@ -490,7 +514,8 @@ class _MultiBypassForwardHook:
                 diff_b, scale = entry[1], entry[2]
                 eff_scale = scale * step_w
                 if diff_b.device != base_out.device or diff_b.dtype != base_out.dtype:
-                    diff_b = diff_b.to(device=base_out.device, dtype=base_out.dtype)
+                    with _pause_malloc_graph():
+                        diff_b = diff_b.to(device=base_out.device, dtype=base_out.dtype)
                     entry[1] = diff_b
                 if not base_out.is_contiguous():
                     base_out = base_out.contiguous()
@@ -501,7 +526,8 @@ class _MultiBypassForwardHook:
                 diff_w, scale = entry[1], entry[2]
                 eff_scale = scale * step_w
                 if diff_w.device != x.device or diff_w.dtype != x.dtype:
-                    diff_w = diff_w.to(device=x.device, dtype=x.dtype)
+                    with _pause_malloc_graph():
+                        diff_w = diff_w.to(device=x.device, dtype=x.dtype)
                     entry[1] = diff_w
                 if x2 is None:
                     x2 = x.reshape(-1, x.shape[-1])
@@ -517,10 +543,12 @@ class _MultiBypassForwardHook:
                 up, down, scale = entry[1], entry[2], entry[3]
                 eff_scale = scale * step_w
                 if up.device != x.device or up.dtype != x.dtype:
-                    up = up.to(device=x.device, dtype=x.dtype)
+                    with _pause_malloc_graph():
+                        up = up.to(device=x.device, dtype=x.dtype)
                     entry[1] = up
                 if down.device != x.device or down.dtype != x.dtype:
-                    down = down.to(device=x.device, dtype=x.dtype)
+                    with _pause_malloc_graph():
+                        down = down.to(device=x.device, dtype=x.dtype)
                     entry[2] = down
                 if x2 is None:
                     x2 = x.reshape(-1, x.shape[-1])
@@ -529,15 +557,23 @@ class _MultiBypassForwardHook:
                     if not base_out.is_contiguous():
                         base_out = base_out.contiguous()
                     o2 = base_out.reshape(-1, base_out.shape[-1])
-                for i in range(0, n, 16384):
-                    h = F.linear(x2[i:i + 16384], down)
-                    o2[i:i + 16384].addmm_(h, up.t(), alpha=eff_scale)
+                with _pause_malloc_graph():
+                    for i in range(0, n, 16384):
+                        h = F.linear(x2[i:i + 16384], down)
+                        o2[i:i + 16384].addmm_(h, up.t(), alpha=eff_scale)
+                        del h
             else:
                 adp = entry[1]
-                delta = adp.h(x, base_out)
-                if step_w < 0.9999:
-                    delta = delta * step_w
-                base_out = adp.g(base_out + delta)
+                with _pause_malloc_graph():
+                    delta = adp.h(x, base_out)
+                    if step_w < 0.9999:
+                        delta = delta * step_w
+                    out_g = adp.g(base_out + delta)
+                    if out_g.shape == base_out.shape and out_g.dtype == base_out.dtype:
+                        base_out.copy_(out_g)
+                    else:
+                        base_out = out_g
+                    del delta, out_g
                 x2 = None
                 o2 = None
         return base_out
@@ -670,7 +706,7 @@ def _append_bypass_lora_stack(model, loaded_specs):
     for mod_key, entries in grouped.items():
         module = _get_submodule_by_key(m.model, mod_key)
         if module is not None and hasattr(module, "weight"):
-            hooks.append(_MultiBypassForwardHook(module, entries))
+            hooks.append(_MultiBypassForwardHook(module, entries, mod_key=mod_key))
 
     if hooks:
         def _inject_all(model_patcher):
@@ -688,8 +724,14 @@ def _append_bypass_lora_stack(model, loaded_specs):
                     comp_dt = torch.float32
                 else:
                     comp_dt = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
+            adaln_dt = comp_dt
+            dm_obj = getattr(getattr(model_patcher, "model", None), "diffusion_model", None)
+            if getattr(dm_obj, "use_adaln_curves", False):
+                tbl = getattr(dm_obj, "adaln_t_table", None)
+                if torch.is_tensor(tbl) and tbl.dtype in (torch.float32, torch.float16, torch.bfloat16):
+                    adaln_dt = tbl.dtype
             for hk in hooks:
-                hk.inject(compute_dtype=comp_dt)
+                hk.inject(compute_dtype=comp_dt, adaln_dtype=adaln_dt)
 
         def _eject_all(model_patcher):
             for hk in hooks:
