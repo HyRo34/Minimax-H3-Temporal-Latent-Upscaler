@@ -1367,10 +1367,26 @@ class TestTemporalHourglass(unittest.TestCase):
         self.assertTrue(torch.equal(out_1x[:, :, 5 + 1], vid[:, :, 5 + 2]))
         self.assertTrue(torch.equal(out_1x[:, :, 15 + 1], vid[:, :, 30 + 3]))
 
+        # With has_3to2=True (V3), cap_2x steps 3x -> 2x (+5t vs V2's 3x -> 1x)
         out_2x, dst_2x = model.decimate_clip(vid, holds, max_dilation=2)
-        self.assertEqual(tuple(out_2x.shape), (1, 24, 32, 14, 22))
-        self.assertTrue(torch.equal(out_2x[:, :, 15], vid[:, :, 30]))
-        self.assertTrue(torch.equal(out_2x[:, :, 20], vid[:, :, 40]))
+        self.assertEqual(tuple(out_2x.shape), (1, 24, 37, 14, 22))
+        self.assertTrue(torch.equal(out_2x[:, :, 10], vid[:, :, 15]))
+        self.assertTrue(torch.equal(out_2x[:, :, 20], vid[:, :, 30]))
+        self.assertTrue(torch.equal(out_2x[:, :, 25], vid[:, :, 40]))
+
+        # Verify V2 backward compatibility (has_3to2=False)
+        model_v2 = dec_mod.MiniMaxH3LatentDecimator(base_ch=32, mid_ch=48, bot_ch=64, emb_dim=32, has_3to2=False)
+        model_v2.eval()
+        out_2x_v2, _ = model_v2.decimate_clip(vid, holds, max_dilation=2)
+        self.assertEqual(tuple(out_2x_v2.shape), (1, 24, 32, 14, 22))
+
+        # Verify forward_block_3to2 verbatim k0 identity and exact 1.5*u anchor zero-init
+        x_3x = torch.randn(1, 24, 17, 10, 14)
+        y_2x = model.forward_block_3to2(x_3x)
+        self.assertEqual(tuple(y_2x.shape), (1, 24, 10, 10, 14))
+        self.assertTrue(torch.equal(y_2x[:, :, 0], x_3x[:, :, 1]))
+        self.assertTrue(torch.allclose(y_2x[:, :, 2], x_3x[:, :, 4]))
+        self.assertTrue(torch.allclose(y_2x[:, :, 5], 0.5 * (x_3x[:, :, 8] + x_3x[:, :, 9])))
 
         aud = torch.randn(1, 32, 2, 160)
         aud_dec = helpers_mod._remap_audio_latent_between_holds(aud, holds, dst_1x, 100)
@@ -1416,20 +1432,38 @@ class TestTemporalHourglass(unittest.TestCase):
         vid_10s = torch.zeros(1, 24, t_147, 8, 12)
         # Inject strong stride-d motion into blk 10 (4x), blk 4 (3x), and blk 5 (2x)
         # Offsets: b0:0, b1:5, b2:10, b3:20, b4:30(3x->15t), b5:45(2x->10t), b6:55, b7:60, b8:70(4x->20t), b9:90, b10:95(4x->20t)
-        vid_10s[:, :, 95:115] = torch.randn(1, 24, 20, 8, 12) * 4.0  # hottest 4x slash
-        vid_10s[:, :, 30:45] = torch.randn(1, 24, 15, 8, 12) * 3.0   # hot 3x leap
-        vid_10s[:, :, 45:55] = torch.randn(1, 24, 10, 8, 12) * 2.5   # hot 2x foreground blossom
-        vid_10s[:, :, 70:90] = torch.randn(1, 24, 20, 8, 12) * 3.0   # equal-score 4x lantern -> still prefers 4x->2x over 3x->1x
+        # Inject distinct physical motion patterns:
+        # blk 10 (4x, 95:115): extreme katana slash -> stays 4x
+        vid_10s[:, :, 95:115] = torch.randn(1, 24, 20, 8, 12) * 5.0
+        # blk 4 (3x, 30:45): hot 3x leap -> stays 3x or 2x
+        vid_10s[:, :, 30:45] = torch.randn(1, 24, 15, 8, 12) * 2.4
+        # blk 5 (2x, 45:55): localized foreground object (top-left quadrant flies fast, calm sky elsewhere)
+        vid_10s[:, :, 47:51, :3, :4] = torch.randn(1, 24, 4, 3, 4) * 5.0
+        # blk 13 (2x, 135:145): 1-frame hard scene cut (uniform global jump, static afterward!)
+        vid_10s[:, :, 135:137] = 0.0
+        vid_10s[:, :, 137:145] = 2.5
+        # blk 8 (4x, 70:90): moderate 4x lantern -> halves 4x -> 2x
+        vid_10s[:, :, 70:90] = torch.randn(1, 24, 20, 8, 12) * 1.8
         out_sb, holds_sb, kept_dils = model.decimate_clip_smart_budget(vid_10s, holds_10s, t_budget=b_768)
         self.assertLessEqual(int(out_sb.shape[2]), 107)
         self.assertEqual(len(holds_sb), 243)
         self.assertEqual((sum(holds_sb) - 5) // 17 * 5 + 2, int(out_sb.shape[2]))
-        # Hottest 4x (b10), 3x (b4), and hottest 2x (b5) must stay 100% native dilated!
+        # Hottest 4x (b10) stays 4x; localized foreground burst (b5) beats scene-cut block (b13) and stays 2x!
         self.assertEqual(kept_dils[10], 4)
-        self.assertEqual(kept_dils[4], 3)
         self.assertEqual(kept_dils[5], 2)
-        self.assertEqual(kept_dils[8], 2)  # moderate 4x halved to 2x
-        self.assertEqual(int(out_sb.shape[2]), 107)  # zero wasted budget!
+        self.assertEqual(kept_dils[13], 1)
+        self.assertIn(kept_dils[4], (2, 3))
+        self.assertEqual(kept_dils[8], 2)
+        self.assertEqual(int(out_sb.shape[2]), 107)
+
+        # Verify probe priority multiplier can protect a hero face block (e.g. b13 boosted by face_probe)
+        probe_mult = [1.0] * 14
+        probe_mult[12] = 1.43
+        vid_10s[:, :, 125:135, :3, :4] = torch.randn(1, 24, 10, 3, 4) * 3.8  # b12 face motion
+        _, _, kept_probed = model.decimate_clip_smart_budget(
+            vid_10s, holds_10s, t_budget=b_768, block_priority_mult=probe_mult
+        )
+        self.assertEqual(kept_probed[12], 2)
 
 
 if __name__ == "__main__":

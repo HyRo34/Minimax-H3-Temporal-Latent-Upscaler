@@ -57,14 +57,22 @@ class _ResBlock2D(nn.Module):
 
 
 class MiniMaxH3LatentDecimator(nn.Module):
-    """Multi-scale spatial-temporal U-Net that packs `5*d + 2` dilated H3 tokens into `5` real-time tokens."""
+    """Multi-scale spatial-temporal U-Net that packs dilated H3 tokens (`d× -> 1×` and `3× -> 2×`) in latent space."""
 
-    def __init__(self, base_ch: int = 192, mid_ch: int = 256, bot_ch: int = 320, emb_dim: int = 128):
+    def __init__(
+        self,
+        base_ch: int = 192,
+        mid_ch: int = 256,
+        bot_ch: int = 320,
+        emb_dim: int = 128,
+        has_3to2: bool = True,
+    ):
         super().__init__()
         self.base_ch = int(base_ch)
         self.mid_ch = int(mid_ch)
         self.bot_ch = int(bot_ch)
         self.emb_dim = int(emb_dim)
+        self.has_3to2 = bool(has_3to2)
 
         self.rate_emb = nn.Embedding(len(SUPPORTED_RATES), 64)
         self.emb_mlp = nn.Sequential(
@@ -102,30 +110,28 @@ class MiniMaxH3LatentDecimator(nn.Module):
             nn.init.zeros_(proj.bias)
             self.out_projs[str(d)] = proj
 
-    def forward_block(self, x_win: torch.Tensor, d: int) -> torch.Tensor:
-        """Map `[B, 24, 5*d + 2, H, W]` (1 left halo + 5*d block + 1 right k0) -> `[B, 24, 5, H, W]`."""
-        if d not in RATE_TO_IDX:
-            raise ValueError(f"Unsupported decimation rate d={d}; expected one of {SUPPORTED_RATES}.")
-        b_sz, ch, t_in, h_orig, w_orig = x_win.shape
-        expected_t = 5 * d + 2
-        if ch != LATENT_CH or t_in != expected_t:
-            raise ValueError(f"Expected [B, {LATENT_CH}, {expected_t}, H, W], got {tuple(x_win.shape)}.")
+        if self.has_3to2:
+            self.rate_emb_3to2 = nn.Parameter(torch.zeros(1, 64))
+            self.in_proj_3to2 = nn.Conv2d(17 * LATENT_CH, base_ch, 3, padding=1)
+            self.out_proj_3to2 = nn.Conv2d(base_ch, 9 * LATENT_CH, 3, padding=1)
+            nn.init.zeros_(self.out_proj_3to2.weight)
+            nn.init.zeros_(self.out_proj_3to2.bias)
 
-        k0 = x_win[:, :, 1:2]
-        picks = [p + 1 for p in CENTER_PICKS[d]]
-        anchor_k14 = x_win[:, :, picks]
-
-        x2d = x_win.permute(0, 2, 1, 3, 4).reshape(b_sz, expected_t * LATENT_CH, h_orig, w_orig)
-
+    def _forward_backbone(
+        self,
+        x2d: torch.Tensor,
+        in_proj: nn.Conv2d,
+        emb_raw: torch.Tensor,
+        h_orig: int,
+        w_orig: int,
+    ) -> torch.Tensor:
         pad_h = (4 - (h_orig % 4)) % 4
         pad_w = (4 - (w_orig % 4)) % 4
         if pad_h > 0 or pad_w > 0:
             x2d = F.pad(x2d, (0, pad_w, 0, pad_h), mode="replicate")
 
-        r_idx = torch.full((b_sz,), RATE_TO_IDX[d], dtype=torch.long, device=x_win.device)
-        emb = self.emb_mlp(self.rate_emb(r_idx))
-
-        h = self.in_projs[str(d)](x2d)
+        emb = self.emb_mlp(emb_raw)
+        h = in_proj(x2d)
         for blk in self.enc0:
             h = blk(h, emb)
         s0 = h
@@ -151,12 +157,61 @@ class MiniMaxH3LatentDecimator(nn.Module):
         for blk in self.dec0:
             h = blk(h, emb)
 
-        delta = self.out_projs[str(d)](F.silu(self.out_norm(h)))
+        h = F.silu(self.out_norm(h))
         if pad_h > 0 or pad_w > 0:
-            delta = delta[:, :, :h_orig, :w_orig]
+            h = h[:, :, :h_orig, :w_orig]
+        return h
+
+    def forward_block(self, x_win: torch.Tensor, d: int) -> torch.Tensor:
+        """Map `[B, 24, 5*d + 2, H, W]` (1 left halo + 5*d block + 1 right k0) -> `[B, 24, 5, H, W]`."""
+        if d not in RATE_TO_IDX:
+            raise ValueError(f"Unsupported decimation rate d={d}; expected one of {SUPPORTED_RATES}.")
+        b_sz, ch, t_in, h_orig, w_orig = x_win.shape
+        expected_t = 5 * d + 2
+        if ch != LATENT_CH or t_in != expected_t:
+            raise ValueError(f"Expected [B, {LATENT_CH}, {expected_t}, H, W], got {tuple(x_win.shape)}.")
+
+        k0 = x_win[:, :, 1:2]
+        picks = [p + 1 for p in CENTER_PICKS[d]]
+        anchor_k14 = x_win[:, :, picks]
+
+        x2d = x_win.permute(0, 2, 1, 3, 4).reshape(b_sz, expected_t * LATENT_CH, h_orig, w_orig)
+        r_idx = torch.full((b_sz,), RATE_TO_IDX[d], dtype=torch.long, device=x_win.device)
+        feat = self._forward_backbone(x2d, self.in_projs[str(d)], self.rate_emb(r_idx), h_orig, w_orig)
+        delta = self.out_projs[str(d)](feat)
         delta = delta.reshape(b_sz, 4, LATENT_CH, h_orig, w_orig).permute(0, 2, 1, 3, 4)
         k14 = anchor_k14 + delta
         return torch.cat((k0, k14), dim=2)
+
+    def forward_block_3to2(self, x_win: torch.Tensor) -> torch.Tensor:
+        """Map `[B, 24, 17, H, W]` (3x block + halos) -> `[B, 24, 10, H, W]` (2x slow-mo block)."""
+        if not self.has_3to2:
+            raise RuntimeError("This decimator checkpoint does not include the 3x->2x bridge head.")
+        b_sz, ch, t_in, h_orig, w_orig = x_win.shape
+        if ch != LATENT_CH or t_in != 17:
+            raise ValueError(f"Expected [B, {LATENT_CH}, 17, H, W], got {tuple(x_win.shape)}.")
+
+        k0 = x_win[:, :, 1:2]
+        # Exact phase-aligned 1.5*u (u=1..9) linear anchors inside x_win (where index 1 is t=0)
+        anchors = [
+            0.5 * (x_win[:, :, 2] + x_win[:, :, 3]),    # u=1 -> t=1.5
+            x_win[:, :, 4],                              # u=2 -> t=3.0
+            0.5 * (x_win[:, :, 5] + x_win[:, :, 6]),    # u=3 -> t=4.5
+            x_win[:, :, 7],                              # u=4 -> t=6.0
+            0.5 * (x_win[:, :, 8] + x_win[:, :, 9]),    # u=5 -> t=7.5 (2x chunk-1 k0)
+            x_win[:, :, 10],                             # u=6 -> t=9.0
+            0.5 * (x_win[:, :, 11] + x_win[:, :, 12]),  # u=7 -> t=10.5
+            x_win[:, :, 13],                             # u=8 -> t=12.0
+            0.5 * (x_win[:, :, 14] + x_win[:, :, 15]),  # u=9 -> t=13.5
+        ]
+        anchor_u19 = torch.stack(anchors, dim=2)
+
+        x2d = x_win.permute(0, 2, 1, 3, 4).reshape(b_sz, 17 * LATENT_CH, h_orig, w_orig)
+        emb_raw = self.rate_emb_3to2.expand(b_sz, -1)
+        feat = self._forward_backbone(x2d, self.in_proj_3to2, emb_raw, h_orig, w_orig)
+        delta = self.out_proj_3to2(feat)
+        delta = delta.reshape(b_sz, 9, LATENT_CH, h_orig, w_orig).permute(0, 2, 1, 3, 4)
+        return torch.cat((k0, anchor_u19 + delta), dim=2)
 
     @torch.no_grad()
     def decimate_clip(
@@ -210,6 +265,10 @@ class MiniMaxH3LatentDecimator(nn.Module):
                     pieces.append(p1)
                     dst_holds.extend([2] * _timeline.LEGAL_STEP)
                     cursor += 20
+                elif cap >= 2 and d_src == 3 and self.has_3to2:
+                    pieces.append(self.forward_block_3to2(_extract_win(cursor, 3)))
+                    dst_holds.extend([2] * _timeline.LEGAL_STEP)
+                    cursor += 15
                 elif d_src in RATE_TO_IDX:
                     pieces.append(self.forward_block(_extract_win(cursor, d_src), d=d_src))
                     dst_holds.extend([1] * _timeline.LEGAL_STEP)
@@ -245,6 +304,7 @@ class MiniMaxH3LatentDecimator(nn.Module):
         run_device: torch.device | None = None,
         offload_to_cpu: bool = False,
         target_dils_override: list[int] | None = None,
+        block_priority_mult: list[float] | None = None,
     ) -> tuple[torch.Tensor, list[int], list[int]]:
         """Selectively decimate ONLY the lowest-motion dilated blocks until `T <= t_budget`.
 
@@ -275,11 +335,13 @@ class MiniMaxH3LatentDecimator(nn.Module):
             target_dils = None
 
         if target_dils is None:
-            # Score every dilated block by its 1x real-time stride velocity in latent space
-            # so 2x, 3x, and 4x blocks sit on the exact same motion scale.
+            # Score every dilated block by its scene-cut-resistant 1x real-time motion speed in
+            # latent space (subtracting per-step spatial median prevents 1-frame hard cuts from
+            # stealing slow-mo slots from fast localized foreground objects) plus optional Pass-1
+            # Block-28 smear/face probe priority multipliers.
             block_scores: list[float] = []
             cursor = 0
-            for d in src_dils:
+            for blk_i, d in enumerate(src_dils):
                 span = 5 * max(1, d)
                 if d <= 1:
                     block_scores.append(0.0)
@@ -287,11 +349,22 @@ class MiniMaxH3LatentDecimator(nn.Module):
                     seg = video[0, :, cursor : cursor + span].float()
                     if seg.shape[1] > d:
                         rt_map = (seg[:, d:] - seg[:, :-d]).pow(2).mean(dim=0).sqrt()
-                        per_step_q95 = torch.quantile(rt_map.flatten(1), 0.95, dim=1)
-                        peak_burst = float(per_step_q95.max().item())
-                        global_q98 = float(torch.quantile(rt_map.flatten(), 0.98).item())
-                        mean_vel = float(rt_map.mean().item())
-                        score = 0.55 * peak_burst + 0.30 * global_q98 + 0.15 * mean_vel
+                        rt_flat = rt_map.flatten(1)
+                        step_q95 = torch.quantile(rt_flat, 0.95, dim=1)
+                        step_med = torch.quantile(rt_flat, 0.50, dim=1)
+                        loc_steps = (step_q95 - 0.65 * step_med).clamp_min(0.0)
+                        # Use 80th-percentile step (not single-step max) so a 1-frame hard scene
+                        # cut cannot inflate block priority over sustained localized foreground motion.
+                        loc_peak = float(torch.quantile(loc_steps, 0.80).item()) if loc_steps.numel() >= 3 else float(loc_steps.max().item())
+                        sustained_q95 = float(torch.median(step_q95).item())
+                        global_q95 = float(torch.quantile(rt_flat.flatten(), 0.95).item())
+                        score = 0.55 * loc_peak + 0.30 * sustained_q95 + 0.15 * global_q95
+                        # Preserve extreme Pass-1 4x flash/slash bursts (whose full-frame brightness
+                        # spikes raise step_med) relative to moderate 2x blocks.
+                        if d >= 4:
+                            score *= 1.18
+                        if block_priority_mult is not None and blk_i < len(block_priority_mult):
+                            score *= max(0.5, float(block_priority_mult[blk_i]))
                     else:
                         score = 0.0
                     block_scores.append(score)
@@ -301,56 +374,63 @@ class MiniMaxH3LatentDecimator(nn.Module):
             t_cur = t_src
             budget = max((n_base - 5) // _timeline.LEGAL_STEP * 5 + 2, int(t_budget))
 
-            # Stage 1: Compress lowest-motion 2x blocks -> 1x (-5t each)
-            cands_2x = sorted((b for b, d in enumerate(target_dils) if d == 2), key=lambda b: block_scores[b])
-            for b in cands_2x:
-                if t_cur <= budget:
+            # Minimax optimal greedy step-down: minimize worst apparent Pass-3 speed `score[b] / d_new`.
+            # Naturally compresses mild 2x->1x and halves moderate 4x->2x / 3x->2x (keeping 2x slow-mo
+            # protection!) before touching extreme localized 2x bursts or peak 4x slashes.
+            while t_cur > budget:
+                best_choice = None
+                for b, d_cur in enumerate(target_dils):
+                    if d_cur <= 1:
+                        continue
+                    if d_cur == 4:
+                        d_new, save_t = 2, 10
+                    elif d_cur == 3:
+                        if self.has_3to2:
+                            d_new, save_t = 2, 5
+                        else:
+                            d_new, save_t = 1, 10
+                    else:  # d_cur == 2
+                        d_new, save_t = 1, 5
+                    # Sublinear d_new**0.55 accounts for the neural approximation tax of touching
+                    # a high-dilation block, preventing calm 2x blocks from halving peak 4x bursts.
+                    new_risk = block_scores[b] / (float(d_new) ** 0.55)
+                    cand_key = (new_risk, d_cur, save_t, b)
+                    if best_choice is None or cand_key < best_choice[0]:
+                        best_choice = (cand_key, b, d_new, save_t)
+                if best_choice is None:
                     break
-                target_dils[b] = 1
-                t_cur -= 5
+                _, b_sel, d_new, save_t = best_choice
+                target_dils[b_sel] = d_new
+                t_cur -= save_t
 
-            # Stage 2: Compress lowest-motion 4x -> 2x (-10t) or 3x -> 1x (-10t).
-            # Halving 4x -> 2x still retains 2x slow-motion protection through Pass 3, whereas
-            # dropping 3x -> 1x removes all slow-motion protection for the same -10t savings,
-            # so prefer 4x -> 2x first unless the 4x peak is substantially faster (>1.35x).
-            if t_cur > budget:
-                cands_34 = sorted(
-                    (b for b, d in enumerate(target_dils) if d in (3, 4)),
-                    key=lambda b: block_scores[b] * (0.74 if target_dils[b] == 4 else 1.0),
-                )
-                for b in cands_34:
-                    if t_cur <= budget:
-                        break
-                    if target_dils[b] == 4:
-                        target_dils[b] = 2
-                        t_cur -= 10
-                    elif target_dils[b] == 3:
-                        target_dils[b] = 1
-                        t_cur -= 10
-
-            # Stage 3: Extreme fallback only if still over budget — compress remaining 2x (halved 4x) -> 1x (-5t)
-            if t_cur > budget:
-                cands_rem = sorted((b for b, d in enumerate(target_dils) if d > 1), key=lambda b: block_scores[b])
-                for b in cands_rem:
-                    if t_cur <= budget:
-                        break
-                    delta_t = 5 * (target_dils[b] - 1)
-                    target_dils[b] = 1
-                    t_cur -= delta_t
-
-            # Stage 4 (Zero-waste packing): if Stage 2 overshot below budget (e.g. -10t left +5t spare),
-            # restore the highest-motion compressed 2x block(s) back to native 2x to fill the exact window budget.
-            if t_cur + 5 <= budget:
-                restorable = sorted(
-                    (b for b, (ds, dd) in enumerate(zip(src_dils, target_dils)) if ds == 2 and dd == 1),
-                    key=lambda b: block_scores[b],
-                    reverse=True,
-                )
-                for b in restorable:
-                    if t_cur + 5 > budget:
-                        break
-                    target_dils[b] = 2
-                    t_cur += 5
+            # Zero-waste packing: if a -10t step overshot below budget, restore the highest-risk
+            # compressed block(s) that fit cleanly inside the remaining budget.
+            while t_cur + 5 <= budget:
+                best_restore = None
+                for b, (ds, dd) in enumerate(zip(src_dils, target_dils)):
+                    if dd >= ds:
+                        continue
+                    if dd == 1 and ds >= 2:
+                        if ds == 3 and not self.has_3to2:
+                            d_up, cost_t = 3, 10
+                        else:
+                            d_up, cost_t = 2, 5
+                    elif dd == 2 and ds == 3:
+                        d_up, cost_t = 3, 5
+                    elif dd == 2 and ds == 4:
+                        d_up, cost_t = 4, 10
+                    else:
+                        continue
+                    if t_cur + cost_t > budget:
+                        continue
+                    cur_risk = block_scores[b] / (float(dd) ** 0.55)
+                    if best_restore is None or cur_risk > best_restore[0]:
+                        best_restore = (cur_risk, b, d_up, cost_t)
+                if best_restore is None:
+                    break
+                _, b_up, d_up, cost_t = best_restore
+                target_dils[b_up] = d_up
+                t_cur += cost_t
 
         if target_dils == src_dils and d_tail <= 1:
             return video, src_holds, target_dils
@@ -382,6 +462,10 @@ class MiniMaxH3LatentDecimator(nn.Module):
                     pieces.append(self.forward_block(_extract_win(cursor + 10, 2), d=2))
                     dst_holds.extend([2] * _timeline.LEGAL_STEP)
                     cursor += 20
+                elif d_src == 3 and d_dst == 2 and self.has_3to2:
+                    pieces.append(self.forward_block_3to2(_extract_win(cursor, 3)))
+                    dst_holds.extend([2] * _timeline.LEGAL_STEP)
+                    cursor += 15
                 elif d_dst == 1 and d_src in RATE_TO_IDX:
                     pieces.append(self.forward_block(_extract_win(cursor, d_src), d=d_src))
                     dst_holds.extend([1] * _timeline.LEGAL_STEP)
@@ -463,7 +547,10 @@ def load_latent_decimator(
     mid_ch = int(sd["down1.weight"].shape[0])
     bot_ch = int(sd["down2.weight"].shape[0])
     emb_dim = int(sd["emb_mlp.2.weight"].shape[0])
-    model = MiniMaxH3LatentDecimator(base_ch=base_ch, mid_ch=mid_ch, bot_ch=bot_ch, emb_dim=emb_dim)
+    has_3to2 = "in_proj_3to2.weight" in sd
+    model = MiniMaxH3LatentDecimator(
+        base_ch=base_ch, mid_ch=mid_ch, bot_ch=bot_ch, emb_dim=emb_dim, has_3to2=has_3to2
+    )
     model.load_state_dict(sd, strict=True)
     model.eval().to(device=device, dtype=dtype)
     for param in model.parameters():
@@ -474,11 +561,12 @@ def load_latent_decimator(
         _, evicted = _DECIMATOR_CACHE.popitem(last=False)
         evicted.to("cpu")
     logging.info(
-        "[MiniMaxH3LatentDecimator] Loaded %s (%d/%d/%d ch, %.1f MB %s).",
+        "[MiniMaxH3LatentDecimator] Loaded %s (%d/%d/%d ch, 3to2=%s, %.1f MB %s).",
         Path(resolved).name,
         base_ch,
         mid_ch,
         bot_ch,
+        has_3to2,
         sum(p.numel() for p in model.parameters()) * 2 / (1024 * 1024),
         dtype,
     )

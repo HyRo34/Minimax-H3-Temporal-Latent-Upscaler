@@ -383,8 +383,30 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                         logging.info("[MiniMaxH3TemporalUpscaler] %s", pre_dec_note)
                     else:
                         dec_model = load_latent_decimator(dec_path, dec_dev)
+                        probe_mults = None
+                        n_dec_blks = (len(passthrough_dilated_holds) - 5) // 17
+                        sm_map = upstream_meta.get("smear_map") if isinstance(upstream_meta, dict) else None
+                        fc_map = upstream_meta.get("face_map") if isinstance(upstream_meta, dict) else None
+                        if sm_map is None and fc_map is None:
+                            p1_probes = _probes.get_pass1_probes()
+                            if isinstance(p1_probes, dict):
+                                sm_map = p1_probes.get("smear_map")
+                                fc_map = p1_probes.get("face_map")
+                        if (sm_map is not None or fc_map is not None) and n_dec_blks > 0:
+                            probe_mults = []
+                            for pb in range(n_dec_blks):
+                                mult_b = 1.0
+                                t_a, t_b = pb * 5, (pb + 1) * 5
+                                if sm_map is not None and int(sm_map.shape[0]) >= t_b:
+                                    sm_q95 = float(torch.quantile(sm_map[t_a:t_b].float().flatten(), 0.95).item())
+                                    mult_b += 0.25 * float(torch.sigmoid(torch.tensor(sm_q95 - 1.5)).item())
+                                if fc_map is not None and int(fc_map.shape[0]) >= t_b:
+                                    fc_q95 = float(torch.quantile(fc_map[t_a:t_b].float().flatten(), 0.95).item())
+                                    mult_b += 0.18 * float(torch.sigmoid(torch.tensor(fc_q95 - 1.5)).item())
+                                probe_mults.append(mult_b)
                         video, dst_holds, kept_dils = dec_model.decimate_clip_smart_budget(
-                            video, passthrough_dilated_holds, t_budget=t_budget, run_device=dec_dev
+                            video, passthrough_dilated_holds, t_budget=t_budget,
+                            run_device=dec_dev, block_priority_mult=probe_mults,
                         )
                         budget_note = f", budget<={t_budget}t, dils={kept_dils}"
                 else:
@@ -431,7 +453,12 @@ class MiniMaxH3TemporalUpscaler(io.ComfyNode):
                                 d_s = int(sub_snapped_in[sb * 17])
                                 idx_b = min(len(dst_holds) - 1, start_base_f + sb * 17)
                                 d_d = int(dst_holds[idx_b])
-                                if d_d > d_s or (d_d != d_s and d_d != 1 and not (d_s == 4 and d_d == 2)):
+                                if d_d > d_s or (
+                                    d_d != d_s
+                                    and d_d != 1
+                                    and not (d_s == 4 and d_d == 2)
+                                    and not (d_s == 3 and d_d == 2 and dec_model.has_3to2)
+                                ):
                                     valid_sub = False
                                     break
                                 sub_target.append(d_d)
